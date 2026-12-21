@@ -355,7 +355,12 @@ function createTrollManager({
             const connection = getVoiceConnection(guildId);
             if (connection) {
                 setTimeout(() => {
-                    if (getActiveMovesInGuild(guildId) === 0) connection.destroy();
+                    // Der 2-s-Timer des letzten Moves (startAutoMove) kann die Verbindung schon
+                    // beendet haben. Ein zweites destroy() wirft, und ohne try/catch beendet
+                    // das hier im Timer den ganzen Bot.
+                    try {
+                        if (getActiveMovesInGuild(guildId) === 0) connection.destroy();
+                    } catch (e) { }
                 }, 1000);
             }
         }
