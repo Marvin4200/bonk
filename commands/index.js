@@ -95,21 +95,24 @@ const commands = [
                 .setDescription("The user to deafen")
                 .setRequired(true)
         ),
+    // Beide Rollen-Befehle sind fuer Admins und ohne Rolle aufrufbar (= wieder ausschalten).
     new SlashCommandBuilder()
         .setName("setrole")
-        .setDescription("⚙️ Set automatic role - members with this role get auto-moved in voice channels")
+        .setDescription("⚙️ Permanent elevator for one role - run without a role to turn it off (admin-only)")
+        .setDefaultMemberPermissions(PermissionsBitField.Flags.Administrator)
         .addRoleOption(option =>
             option.setName("role")
-                .setDescription("The role")
-                .setRequired(true)
+                .setDescription("The role (leave empty to turn it off)")
+                .setRequired(false)
         ),
     new SlashCommandBuilder()
         .setName("settrollrole")
-        .setDescription("🔐 Set troll role - only users with this role can use troll commands (admin-only)")
+        .setDescription("🔐 Limit troll commands to one role - run without a role so everyone can troll (admin-only)")
+        .setDefaultMemberPermissions(PermissionsBitField.Flags.Administrator)
         .addRoleOption(option =>
             option.setName("role")
-                .setDescription("The role")
-                .setRequired(true)
+                .setDescription("The role (leave empty = everyone)")
+                .setRequired(false)
         ),
     new SlashCommandBuilder()
         .setName("news")
@@ -212,9 +215,6 @@ const commands = [
     new SlashCommandBuilder()
         .setName("dbstatus")
         .setDescription("Shows current DB/cache status (owner-only)"),
-    new SlashCommandBuilder()
-        .setName("testsetupdm")
-        .setDescription("Send a test setup reminder DM to yourself (owner-only)"),
     new SlashCommandBuilder()
         .setName("trollcolor")
         .setDescription("🎨 Set a custom colour for your troll embeds")
@@ -669,6 +669,8 @@ async function handleInteraction(interaction, dependencies) {
         incrementStat,
         startAutoMove,
         stopAutoMove,
+        pauseAutoMove,
+        countElevatorTargets,
         startGhostVisit,
         startSilentPost,
         startMirror,
@@ -781,16 +783,23 @@ async function handleInteraction(interaction, dependencies) {
         // Log command usage to audit trail
         auditLogger.logCommand(interaction);
 
-        const buildTrollRoleNotSetEmbed = () => new EmbedBuilder()
-            .setColor(0xED4245)
-            .setTitle(L("❌ Troll-Rolle fehlt", "❌ Troll role missing"))
-            .setDescription(L("Es ist noch keine Troll-Rolle gesetzt.\nEin Admin muss sie mit `/settrollrole` festlegen.",
-                "No troll role is set yet.\nAn admin has to set one with `/settrollrole`."));
+        const isServerAdmin = () => interaction.memberPermissions?.has(PermissionsBitField.Flags.Administrator) ?? false;
 
+        const buildAdminOnlyEmbed = (text) => new EmbedBuilder()
+            .setColor(COLORS.ERROR)
+            .setTitle(L(`${EMOJIS.ERROR} Admin-Rechte nötig`, `${EMOJIS.ERROR} Admin Permission Required`))
+            .setDescription(text);
+
+        // Admins bekommen dazu gesagt, wie sie es aendern: Wer die Troll-Rolle setzt, hat sie
+        // oft selbst nicht und stand bisher ratlos vor dieser Meldung.
         const buildMissingRoleEmbed = (roleId) => new EmbedBuilder()
             .setColor(0xED4245)
             .setTitle(L("❌ Rolle fehlt", "❌ Missing role"))
-            .setDescription(L(`Du brauchst die Rolle <@&${roleId}>, um Troll-Befehle zu nutzen!`, `You need the role <@&${roleId}> to use troll commands!`));
+            .setDescription(L(`Du brauchst die Rolle <@&${roleId}>, um Troll-Befehle zu nutzen!`, `You need the role <@&${roleId}> to use troll commands!`)
+                + (isServerAdmin()
+                    ? L("\n\nDu bist Admin: Gib dir die Rolle oder ändere sie mit `/settrollrole`. Ohne Rolle dürfen alle trollen.",
+                        "\n\nYou're an admin: give yourself the role or change it with `/settrollrole`. Without a role everyone can troll.")
+                    : ""));
 
         const buildNotFoundEmbed = () => new EmbedBuilder()
             .setColor(0xED4245)
@@ -813,6 +822,19 @@ async function handleInteraction(interaction, dependencies) {
             .setColor(0xFEE75C)
             .setTitle(title)
             .setDescription(description);
+
+        // Fehlt Bonk im Voice-Kanal des Ziels das Recht fuer diesen Troll? Dann gleich sagen,
+        // was fehlt, statt "aktiviert" zu melden und Sekunden spaeter still aufzugeben.
+        const buildMissingBotPermissionEmbed = (member, flag, labelDe, labelEn) => {
+            const me = interaction.guild.members.me;
+            const channel = member?.voice?.channel;
+            if (!me || !channel || me.permissionsIn(channel).has(flag)) return null;
+            return new EmbedBuilder()
+                .setColor(COLORS.ERROR)
+                .setTitle(L(`${EMOJIS.ERROR} Bonk fehlt ein Recht`, `${EMOJIS.ERROR} Bonk is missing a permission`))
+                .setDescription(L(`In <#${channel.id}> fehlt Bonk das Recht **${labelDe}**.\nEin Admin kann es in den Server- oder Kanal-Einstellungen geben. \`/setup\` zeigt, was sonst noch fehlt.`,
+                    `Bonk is missing the **${labelEn}** permission in <#${channel.id}>.\nAn admin can grant it in the server or channel settings. \`/setup\` shows what else is missing.`));
+        };
 
         const clearStoredTimeout = (entry) => {
             if (!entry) return;
@@ -847,15 +869,14 @@ async function handleInteraction(interaction, dependencies) {
         const configFooter = L("Nur für Admins", "Admin-only action");
         const unknownError = L("Unbekannter Fehler", "Unknown error");
 
+        // Ohne Troll-Rolle duerfen alle trollen; die Rolle schraenkt nur ein. Eine Rolle, die es
+        // auf dem Server nicht mehr gibt, zaehlt wie "keine" - sonst kaeme niemand mehr durch.
         const checkTrollRole = () => {
             const config = getGuildConfig(interaction.guild.id);
             const trollRoleId = config.trollRoleId;
+            const restricted = Boolean(trollRoleId && interaction.guild.roles.cache.has(trollRoleId));
 
-            if (!trollRoleId) {
-                return { ok: false, embed: buildTrollRoleNotSetEmbed() };
-            }
-
-            if (!interaction.member.roles.cache.has(trollRoleId)) {
+            if (restricted && !interaction.member.roles.cache.has(trollRoleId)) {
                 return { ok: false, embed: buildMissingRoleEmbed(trollRoleId) };
             }
 
@@ -912,7 +933,7 @@ async function handleInteraction(interaction, dependencies) {
             console.error("Webhook trigger failed:", err);
         });
 
-        if (globalStop && !["help", "dashboard", "ticket", "globalstop", "claim", "shield", "checkshield", "status", "addshield", "removeshield", "reloadcache", "synccommands", "dbstatus", "testsetupdm"].includes(interaction.commandName)) {
+        if (globalStop && !["help", "dashboard", "ticket", "globalstop", "claim", "shield", "checkshield", "status", "addshield", "removeshield", "reloadcache", "synccommands", "dbstatus"].includes(interaction.commandName)) {
             const globalStopEmbed = new (require("discord.js").EmbedBuilder)()
                 .setColor(0xED4245)
                 .setTitle("🛑 Global Stop")
@@ -978,19 +999,68 @@ async function handleInteraction(interaction, dependencies) {
                 dashboardUrl: dashboardBaseUrl(),
                 supportUrl: PRICING.SUPPORT_INVITE,
             });
+            // Zuerst die Troll-Seite: Eine Einrichtung braucht Bonk nicht mehr.
             return safeReply(interaction, {
-                embeds: [embeds.setup],
+                embeds: [embeds.trolls],
                 components: [buildHelpButtons(lang, dashboardBaseUrl())],
                 flags: [require("discord.js").MessageFlags.Ephemeral]
             });
         }
 
         if (interaction.commandName === "setrole") {
-            const roleCheck = checkTrollRole();
-            if (!roleCheck.ok) {
-                return safeReply(interaction, { embeds: [roleCheck.embed], flags: [require("discord.js").MessageFlags.Ephemeral] });
+            if (!isServerAdmin()) {
+                return safeReply(interaction, {
+                    embeds: [buildAdminOnlyEmbed(L("Nur **Server-Admins** dürfen die Auto-Move-Rolle setzen!", "Only **server administrators** can set the auto-move role!"))],
+                    flags: [MessageFlags.Ephemeral]
+                });
             }
+
             const role = interaction.options.getRole("role");
+            const config = getGuildConfig(interaction.guild.id);
+
+            // Ohne Rolle: Auto-Move ausschalten. Laufende Fahrten lesen die Einstellung bei
+            // jedem Schritt neu und enden deshalb von selbst.
+            if (!role) {
+                const wasSet = Boolean(config.roleId);
+                if (wasSet) {
+                    setGuildConfig(interaction.guild.id, { roleId: null });
+                    await logToMaster({
+                        title: "⚙️ Config Update",
+                        description: `Automatic role in **${interaction.guild.name}** removed.`,
+                        color: 0x5865F2
+                    }, "SYSTEM");
+                }
+
+                const offEmbed = new EmbedBuilder()
+                    .setColor(COLORS.SUCCESS)
+                    .setTitle(L(`${EMOJIS.SUCCESS} Auto-Move ist aus`, `${EMOJIS.SUCCESS} Auto-move is off`))
+                    .setDescription(wasSet
+                        ? L("Niemand wird mehr automatisch verschoben. Laufende Fahrten enden in wenigen Sekunden.",
+                            "Nobody gets moved automatically any more. Running rides end within a few seconds.")
+                        : L("Es war keine Auto-Move-Rolle gesetzt. Mit `/setrole @Rolle` schaltest du den Dauer-Fahrstuhl ein.",
+                            "No auto-move role was set. Use `/setrole @role` to turn the permanent elevator on."))
+                    .setFooter({ text: configFooter });
+                return safeReply(interaction, { embeds: [offEmbed], flags: [MessageFlags.Ephemeral] });
+            }
+
+            // Zwei Fallen abfangen: @everyone und die Troll-Rolle. Beides hat dazu gefuehrt, dass
+            // ganze Server samt Admin ohne Ende durch die Kanaele geschoben wurden.
+            const refusal = role.id === interaction.guild.id
+                ? L("**@everyone** geht hier nicht: Dann würde jeder im Voice dauerhaft verschoben.",
+                    "**@everyone** can't be used here: everyone in voice would get moved around permanently.")
+                : (config.trollRoleId && role.id === config.trollRoleId)
+                    ? L(`<@&${role.id}> ist eure **Troll-Rolle**. Als Auto-Move-Rolle würden genau die Leute dauerhaft verschoben, die trollen dürfen.`,
+                        `<@&${role.id}> is your **troll role**. As auto-move role it would permanently move exactly the people who are allowed to troll.`)
+                    : null;
+            if (refusal) {
+                const refuseEmbed = new EmbedBuilder()
+                    .setColor(COLORS.ERROR)
+                    .setTitle(L(`${EMOJIS.ERROR} Diese Rolle passt nicht`, `${EMOJIS.ERROR} That role doesn't fit`))
+                    .setDescription(refusal + L("\n\nNimm eine eigene Rolle, zum Beispiel „Fahrstuhl“, und gib sie nur denen, die es treffen soll.",
+                        "\n\nUse a separate role, for example “Elevator”, and give it only to the people it should hit."));
+                return safeReply(interaction, { embeds: [refuseEmbed], flags: [MessageFlags.Ephemeral] });
+            }
+
             setGuildConfig(interaction.guild.id, { roleId: role.id });
             await logToMaster({
                 title: "⚙️ Config Update",
@@ -998,14 +1068,29 @@ async function handleInteraction(interaction, dependencies) {
                 color: 0x5865F2
             }, "SYSTEM");
 
+            // Wer die Rolle schon hat und gerade im Voice ist, faehrt sofort los. So sieht der
+            // Admin direkt, was der Befehl bewirkt - und nicht erst Minuten spaeter.
+            let startedNow = 0;
+            for (const state of interaction.guild.voiceStates.cache.values()) {
+                const voiceMember = state.member;
+                if (!voiceMember || voiceMember.user.bot || !state.channelId) continue;
+                if (!voiceMember.roles.cache.has(role.id)) continue;
+                Promise.resolve(startAutoMove(voiceMember)).catch(() => {});
+                // Nur mitzaehlen, wo es auch einen Kanal gibt, in den Bonk verschieben darf.
+                if (!countElevatorTargets || countElevatorTargets(voiceMember) !== 0) startedNow++;
+            }
+
             const successEmbed = new EmbedBuilder()
                 .setColor(COLORS.SUCCESS)
                 .setTitle(L(`${EMOJIS.SUCCESS} Auto-Move-Rolle gesetzt`, `${EMOJIS.SUCCESS} Auto-Move Role Set`))
-                .setDescription(L(`Mitglieder mit <@&${role.id}> werden jetzt automatisch durch die Voice-Channels verschoben!`,
-                    `Members with <@&${role.id}> will now automatically be moved through voice channels!`))
+                .setDescription(L(`Wer <@&${role.id}> hat, wird im Voice **dauerhaft** alle paar Sekunden verschoben – so lange, bis die Rolle wieder weg ist.`,
+                    `Anyone with <@&${role.id}> gets moved around in voice **permanently**, every few seconds – until the role is taken away again.`))
                 .addFields(
                     { name: L('Rolle', 'Role'), value: `<@&${role.id}>`, inline: true },
-                    { name: 'Status', value: L('✅ Aktiv', '✅ Active'), inline: true }
+                    { name: 'Status', value: startedNow
+                        ? L(`✅ Aktiv – läuft gerade bei ${startedNow}`, `✅ Active – running for ${startedNow} right now`)
+                        : L('✅ Aktiv', '✅ Active'), inline: true },
+                    { name: L('Ausschalten', 'Turn off'), value: L('`/setrole` ohne Rolle', '`/setrole` without a role'), inline: true }
                 )
                 .setFooter({ text: configFooter })
                 .setTimestamp();
@@ -1017,15 +1102,48 @@ async function handleInteraction(interaction, dependencies) {
         }
 
         if (interaction.commandName === "settrollrole") {
-            if (!interaction.member.permissions.has(PermissionsBitField.Flags.Administrator)) {
-                const errorEmbed = new EmbedBuilder()
-                    .setColor(COLORS.ERROR)
-                    .setTitle(L(`${EMOJIS.ERROR} Admin-Rechte nötig`, `${EMOJIS.ERROR} Admin Permission Required`))
-                    .setDescription(L("Nur **Server-Admins** dürfen die Troll-Rolle setzen!", "Only **server administrators** can set the troll role!"));
-                return safeReply(interaction, { embeds: [errorEmbed], flags: [MessageFlags.Ephemeral] });
+            if (!isServerAdmin()) {
+                return safeReply(interaction, {
+                    embeds: [buildAdminOnlyEmbed(L("Nur **Server-Admins** dürfen die Troll-Rolle setzen!", "Only **server administrators** can set the troll role!"))],
+                    flags: [MessageFlags.Ephemeral]
+                });
             }
 
             const role = interaction.options.getRole("role");
+            const config = getGuildConfig(interaction.guild.id);
+
+            // Ohne Rolle (oder mit @everyone, was dasselbe bedeutet) duerfen wieder alle trollen.
+            if (!role || role.id === interaction.guild.id) {
+                if (config.trollRoleId) {
+                    setGuildConfig(interaction.guild.id, { trollRoleId: null });
+                    await logToMaster({
+                        title: "⚙️ Config Update",
+                        description: `Troll role in **${interaction.guild.name}** removed.`,
+                        color: 0x5865F2
+                    }, "SYSTEM");
+                }
+
+                const openEmbed = new EmbedBuilder()
+                    .setColor(COLORS.SUCCESS)
+                    .setTitle(L(`${EMOJIS.SUCCESS} Alle dürfen trollen`, `${EMOJIS.SUCCESS} Everyone can troll`))
+                    .setDescription(L("Es gibt keine Troll-Rolle: Jedes Mitglied darf die Troll-Befehle nutzen.\nMit `/settrollrole @Rolle` schränkst du das auf eine Rolle ein.",
+                        "There is no troll role: every member can use the troll commands.\nUse `/settrollrole @role` to limit them to one role."))
+                    .setFooter({ text: configFooter });
+                await safeReply(interaction, { embeds: [openEmbed], flags: [MessageFlags.Ephemeral] });
+                await maybeTip(interaction, L, { getGuildConfig, setGuildConfig });
+                return;
+            }
+
+            // Dieselbe Rolle fuer beides waere die alte Falle, nur von der anderen Seite.
+            if (config.roleId && role.id === config.roleId) {
+                const refuseEmbed = new EmbedBuilder()
+                    .setColor(COLORS.ERROR)
+                    .setTitle(L(`${EMOJIS.ERROR} Diese Rolle passt nicht`, `${EMOJIS.ERROR} That role doesn't fit`))
+                    .setDescription(L(`<@&${role.id}> ist eure **Auto-Move-Rolle**: Wer sie hat, wird im Voice dauerhaft verschoben.\n\nNimm für die Troll-Rolle eine andere Rolle oder schalte Auto-Move mit \`/setrole\` (ohne Rolle) aus.`,
+                        `<@&${role.id}> is your **auto-move role**: anyone with it gets moved around in voice permanently.\n\nPick a different role as troll role, or turn auto-move off with \`/setrole\` (without a role).`));
+                return safeReply(interaction, { embeds: [refuseEmbed], flags: [MessageFlags.Ephemeral] });
+            }
+
             setGuildConfig(interaction.guild.id, { trollRoleId: role.id });
             await logToMaster({
                 title: "⚙️ Config Update",
@@ -1040,16 +1158,31 @@ async function handleInteraction(interaction, dependencies) {
                     `Only users with <@&${role.id}> can now use troll commands!`))
                 .addFields(
                     { name: L('Troll-Rolle', 'Troll Role'), value: `<@&${role.id}>`, inline: true },
-                    { name: 'Status', value: L('✅ Aktiv', '✅ Active'), inline: true }
+                    { name: 'Status', value: L('✅ Aktiv', '✅ Active'), inline: true },
+                    { name: L('Wieder für alle', 'Open to everyone again'), value: L('`/settrollrole` ohne Rolle', '`/settrollrole` without a role'), inline: true }
                 )
                 .setFooter({ text: configFooter })
                 .setTimestamp();
+            // Haeufigster Stolperstein: Der Admin setzt eine Rolle, die er selbst nicht hat.
+            if (!interaction.member.roles.cache.has(role.id)) {
+                successEmbed.addFields({
+                    name: L('⚠️ Du hast diese Rolle selbst nicht', "⚠️ You don't have this role yourself"),
+                    value: L(`Gib dir <@&${role.id}>, sonst kannst du selbst nicht trollen.`, `Give yourself <@&${role.id}>, otherwise you can't troll either.`),
+                    inline: false
+                });
+            }
             await safeReply(interaction, { embeds: [successEmbed], flags: [MessageFlags.Ephemeral] });
             await maybeTip(interaction, L, { getGuildConfig, setGuildConfig });
             return;
         }
 
         if (interaction.commandName === "elevator") {
+                // Wie bei allen Trolls: Eine gesetzte Troll-Rolle gilt auch fuer den Fahrstuhl.
+                const elevatorRoleCheck = checkTrollRole();
+                if (!elevatorRoleCheck.ok) {
+                    return safeReply(interaction, { embeds: [elevatorRoleCheck.embed], flags: [MessageFlags.Ephemeral] });
+                }
+
                 // Get all target users
                 const user1 = interaction.options.getUser("user");
                 const user2 = interaction.options.getUser("user2");
@@ -1061,10 +1194,13 @@ async function handleInteraction(interaction, dependencies) {
 
                 // Check each target
                 let failedTargets = [];
+                const voiceTargets = [];
                 for (const targetUser of targetUsers) {
                     const targetMember = await interaction.guild.members.fetch(targetUser.id).catch(() => null);
                     if (!targetMember || !targetMember.voice.channel) {
                         failedTargets.push(targetUser.username);
+                    } else {
+                        voiceTargets.push(targetMember);
                     }
                 }
 
@@ -1075,6 +1211,17 @@ async function handleInteraction(interaction, dependencies) {
                             `None of the targets are in a voice channel.\n**Failed:** ${failedTargets.join(", ")}`)
                     );
                     return safeReply(interaction, { embeds: [noVoiceEmbed], flags: [MessageFlags.Ephemeral] });
+                }
+
+                // Der Fahrstuhl braucht einen zweiten Voice-Kanal, in den Bonk verschieben darf.
+                // Frueher hiess es trotzdem "aktiviert", und dann passierte nichts.
+                if (countElevatorTargets && voiceTargets.every(targetMember => countElevatorTargets(targetMember) === 0)) {
+                    const noTargetEmbed = buildAlreadyActiveEmbed(
+                        L(`${EMOJIS.ELEVATOR} Kein Ziel für den Fahrstuhl`, `${EMOJIS.ELEVATOR} Nowhere to go`),
+                        L("Der Fahrstuhl braucht mindestens einen **zweiten Voice-Kanal**, in den Bonk Leute verschieben darf.\nDafür braucht Bonk dort die Rechte *Kanal ansehen*, *Verbinden* und *Mitglieder verschieben*.",
+                            "The elevator needs at least a **second voice channel** that Bonk may move people into.\nBonk needs *View Channel*, *Connect* and *Move Members* there.")
+                    );
+                    return safeReply(interaction, { embeds: [noTargetEmbed], flags: [MessageFlags.Ephemeral] });
                 }
 
                 // Duration: 60s for Pro, 30s for Basic
@@ -1095,10 +1242,11 @@ async function handleInteraction(interaction, dependencies) {
 
                     // Process all targets
                     let results = [];
+                    let startedCount = 0;
                     for (const targetUser of targetUsers) {
                         const targetMember = await interaction.guild.members.fetch(targetUser.id).catch(() => null);
                         if (!targetMember || !targetMember.voice.channel) {
-                            results.push(`❌ ${targetUser.username}`);
+                            results.push(L(`❌ ${targetUser.username} (nicht im Voice)`, `❌ ${targetUser.username} (not in voice)`));
                             continue;
                         }
 
@@ -1108,15 +1256,32 @@ async function handleInteraction(interaction, dependencies) {
                             continue;
                         }
 
+                        // Shields schuetzen vor allen Trolls, also auch vor dem Fahrstuhl.
+                        const immunity = isUserImmune(targetMember, elevatorRoleCheck.config, getUserStats(targetMember.id));
+                        if (immunity.immune) {
+                            results.push(L(`🛡️ ${targetUser.username} (Shield aktiv)`, `🛡️ ${targetUser.username} (shield active)`));
+                            continue;
+                        }
+
+                        if (countElevatorTargets && countElevatorTargets(targetMember) === 0) {
+                            results.push(L(`❌ ${targetUser.username} (kein Zielkanal)`, `❌ ${targetUser.username} (no target channel)`));
+                            continue;
+                        }
+
                         incrementStat("elevator");
                         startAutoMove(targetMember, true, durationMs);
                         results.push(`✅ ${targetUser.username}`);
+                        startedCount++;
                     }
 
                     const startEmbed = new EmbedBuilder()
-                        .setColor(COLORS.TROLL)
-                        .setTitle(L(`${EMOJIS.ELEVATOR} Fahrstuhl aktiviert!`, `${EMOJIS.ELEVATOR} Elevator Activated!`))
-                        .setDescription(customMsg)
+                        .setColor(startedCount ? COLORS.TROLL : COLORS.WARNING)
+                        .setTitle(startedCount
+                            ? L(`${EMOJIS.ELEVATOR} Fahrstuhl aktiviert!`, `${EMOJIS.ELEVATOR} Elevator Activated!`)
+                            : L(`${EMOJIS.ELEVATOR} Fahrstuhl nicht gestartet`, `${EMOJIS.ELEVATOR} Elevator not started`))
+                        .setDescription(startedCount
+                            ? customMsg
+                            : L("Bei keinem der Ziele konnte der Fahrstuhl starten.", "The elevator couldn't start for any of the targets."))
                         .addFields(
                             { name: L('Ziele', 'Targets'), value: results.join("\n"), inline: false },
                             { name: L('Dauer', 'Duration'), value: `⏱️ ${dur(durationMs)}`, inline: true },
@@ -1150,6 +1315,14 @@ async function handleInteraction(interaction, dependencies) {
                         `Ghost is already haunting **${freshMember.user.username}**.\nUse \`/presetstop\` to stop all active trolls for that user.`)
                 );
                 return safeReply(interaction, { embeds: [alreadyEmbed], flags: [MessageFlags.Ephemeral] });
+            }
+
+            // Der Geist besucht den Voice-Kanal des Ziels. Kommt Bonk dort nicht hinein, passiert nichts.
+            const missingGhostPermission =
+                buildMissingBotPermissionEmbed(freshMember, PermissionsBitField.Flags.ViewChannel, "Kanal ansehen", "View Channel")
+                || buildMissingBotPermissionEmbed(freshMember, PermissionsBitField.Flags.Connect, "Verbinden", "Connect");
+            if (missingGhostPermission) {
+                return safeReply(interaction, { embeds: [missingGhostPermission], flags: [MessageFlags.Ephemeral] });
             }
 
             const durationMs = getTimedTrollDurationMs();
@@ -1209,6 +1382,11 @@ async function handleInteraction(interaction, dependencies) {
                         `Silent Post is already active for **${freshMember.user.username}**.\nUse \`/presetstop\` to stop all active trolls for that user.`)
                 );
                 return safeReply(interaction, { embeds: [alreadyEmbed], flags: [MessageFlags.Ephemeral] });
+            }
+
+            const missingMutePermission = buildMissingBotPermissionEmbed(freshMember, PermissionsBitField.Flags.MuteMembers, "Mitglieder stummschalten", "Mute Members");
+            if (missingMutePermission) {
+                return safeReply(interaction, { embeds: [missingMutePermission], flags: [MessageFlags.Ephemeral] });
             }
 
             const durationMs = getTimedTrollDurationMs();
@@ -1278,7 +1456,9 @@ async function handleInteraction(interaction, dependencies) {
 
             try {
                 const started = await startMirror(freshMember, durationMs);
-                if (!started) throw new Error(L("Mirror konnte nicht gestartet werden.", "Mirror could not be started."));
+                if (!started) throw new Error(L(
+                    "Bonk kann hier nichts spiegeln: Für den Namen fehlt das Recht **Spitznamen ändern**, und in den Voice-Kanal der Person kommt Bonk nicht (sie ist in keinem, oder Bonk darf dort nicht beitreten).",
+                    "Bonk can't mirror here: it lacks the **Change Nickname** permission for the name, and it can't join the target's voice channel (they aren't in one, or Bonk may not connect there)."));
                 const mirrorDesc = require("../utils/userPrefs").getCustomTrollMessage(interaction.user.id)
                     || L(`Der Bot kopiert jetzt **${durationLabel}** lang **${freshMember.user.username}**! 🪞`,
                         `The bot is now copying **${freshMember.user.username}**'s identity for **${durationLabel}**! 🪞`);
@@ -1327,6 +1507,11 @@ async function handleInteraction(interaction, dependencies) {
                         `Deafen is already active for **${freshMember.user.username}**.\nUse \`/presetstop\` to stop all active trolls for that user.`)
                 );
                 return safeReply(interaction, { embeds: [alreadyEmbed], flags: [MessageFlags.Ephemeral] });
+            }
+
+            const missingDeafenPermission = buildMissingBotPermissionEmbed(freshMember, PermissionsBitField.Flags.DeafenMembers, "Mitglieder taub schalten", "Deafen Members");
+            if (missingDeafenPermission) {
+                return safeReply(interaction, { embeds: [missingDeafenPermission], flags: [MessageFlags.Ephemeral] });
             }
 
             const durationMs = getTimedTrollDurationMs();
@@ -1392,6 +1577,8 @@ async function handleInteraction(interaction, dependencies) {
                 const timedDurationLabel = getTimedTrollDurationLabel();
 
                 const presetTrollKey = getTrollKey(interaction.guild.id, freshMember.id);
+                // Ohne zweiten Kanal, in den Bonk verschieben darf, kann der Fahrstuhl nichts tun.
+                const noElevatorTarget = Boolean(countElevatorTargets) && countElevatorTargets(freshMember) === 0;
 
                 if (presetType === "full") {
                     // Await + catch each effect individually (like the "random" branch below) so a
@@ -1401,15 +1588,20 @@ async function handleInteraction(interaction, dependencies) {
                     const runFullTroll = async (name, alreadyActive, fn) => {
                         if (alreadyActive) { fullResults.push(L(`${EMOJIS.SUCCESS} ${name} (läuft schon)`, `${EMOJIS.SUCCESS} ${name} (already active)`)); return; }
                         try {
-                            await fn();
-                            fullResults.push(`${EMOJIS.SUCCESS} ${name}`);
+                            // Die Start-Funktionen melden false, wenn der Effekt nicht anlaufen konnte.
+                            const started = await fn();
+                            fullResults.push(`${started === false ? EMOJIS.ERROR : EMOJIS.SUCCESS} ${name}`);
                         } catch (trollErr) {
                             console.error(`Preset full troll error (${name}):`, trollErr);
                             fullResults.push(`${EMOJIS.ERROR} ${name}`);
                         }
                     };
 
-                    await runFullTroll('🚀 Elevator', false, () => startAutoMove(freshMember, true));
+                    if (noElevatorTarget) {
+                        fullResults.push(L(`${EMOJIS.ERROR} 🚀 Elevator (kein Zielkanal)`, `${EMOJIS.ERROR} 🚀 Elevator (no target channel)`));
+                    } else {
+                        await runFullTroll('🚀 Elevator', activeMoves.has(presetTrollKey), () => startAutoMove(freshMember, true));
+                    }
                     await runFullTroll('👻 Ghost', activeGhosts.has(presetTrollKey), () => startGhostVisit(freshMember, timedDurationMs));
                     await runFullTroll(silentName, activeSilentPost.has(presetTrollKey), () => startSilentPost(freshMember, timedDurationMs));
                     await runFullTroll('🪞 Mirror', activeMirror.has(presetTrollKey), () => startMirror(freshMember, timedDurationMs));
@@ -1434,7 +1626,7 @@ async function handleInteraction(interaction, dependencies) {
                     incrementStat("preset_full");
                 } else if (presetType === "random") {
                     const trolls = [
-                        { name: "🚀 Elevator", func: () => startAutoMove(freshMember, true) },
+                        ...(noElevatorTarget ? [] : [{ name: "🚀 Elevator", func: () => startAutoMove(freshMember, true) }]),
                         { name: "👻 Ghost", func: () => !activeGhosts.has(presetTrollKey) ? startGhostVisit(freshMember, timedDurationMs) : Promise.resolve(false) },
                         { name: silentName, func: () => !activeSilentPost.has(presetTrollKey) ? startSilentPost(freshMember, timedDurationMs) : Promise.resolve(false) },
                         { name: "🪞 Mirror", func: () => !activeMirror.has(presetTrollKey) ? startMirror(freshMember, timedDurationMs) : Promise.resolve(false) },
@@ -1504,8 +1696,21 @@ async function handleInteraction(interaction, dependencies) {
 
             try {
                 const trollKey = getTrollKey(interaction.guild.id, freshMember.id);
+
+                // Hat die Person die Auto-Move-Rolle, wuerde der Dauer-Fahrstuhl sofort wieder
+                // anfahren: Schon das Zurueckschieben in den Ausgangskanal loest ihn neu aus.
+                // Deshalb VOR dem Stoppen pausieren; die Pause gilt, bis die Person den Voice verlaesst.
+                const autoMoveRoleId = getGuildConfig(interaction.guild.id).roleId;
+                const hasAutoMoveRole = Boolean(autoMoveRoleId && freshMember.voice.channel && freshMember.roles.cache.has(autoMoveRoleId));
+                if (hasAutoMoveRole && pauseAutoMove) pauseAutoMove(freshMember.id, interaction.guild.id);
+
                 if (activeMoves.has(trollKey)) {
                     await stopAutoMove(freshMember.id, interaction.guild.id);
+                }
+
+                // Mirror ueber den normalen Weg beenden, damit Bonk seinen eigenen Namen zurueckbekommt.
+                if (activeMirror.has(trollKey)) {
+                    await startMirror(freshMember);
                 }
 
                 await cleanupUserOperations(interaction.guild.id, freshMember.id, activeMoves, initialChannels, activeGhosts, activeSilentPost, activeMirror, activeDeafTroll, activeMoveEnds);
@@ -1517,6 +1722,15 @@ async function handleInteraction(interaction, dependencies) {
                         `All active trolls for **${freshMember.user.username}** have been stopped immediately.`))
                     .setThumbnail(freshMember.user.displayAvatarURL())
                     .setFooter({ text: L('Chaos pausiert.', 'Chaos paused.') });
+
+                if (hasAutoMoveRole) {
+                    stopEmbed.addFields({
+                        name: L("🚀 Auto-Move-Rolle", "🚀 Auto-move role"),
+                        value: L(`**${freshMember.user.username}** hat <@&${autoMoveRoleId}>. Der Dauer-Fahrstuhl pausiert, bis die Person den Voice verlässt.\nGanz aus: Rolle wegnehmen oder \`/setrole\` ohne Rolle.`,
+                            `**${freshMember.user.username}** has <@&${autoMoveRoleId}>. The permanent elevator is paused until they leave voice.\nTo turn it off for good: remove the role or run \`/setrole\` without a role.`),
+                        inline: false
+                    });
+                }
 
                 await update({ embeds: [stopEmbed] });
                 incrementStat("presetstop");
@@ -1863,29 +2077,33 @@ async function handleInteraction(interaction, dependencies) {
             const me = interaction.guild.members.me || await interaction.guild.members.fetchMe().catch(() => null);
             const perms = me?.permissions;
 
-            // Rechte, die die Troll-Befehle wirklich brauchen.
+            // Rechte, die die Troll-Befehle wirklich brauchen. Fuer /mirror aendert Bonk nur
+            // seinen eigenen Spitznamen, dafuer reicht "Spitznamen aendern".
             const permissionChecks = [
                 [L("Kanäle sehen", "View Channels"), PermissionsBitField.Flags.ViewChannel],
                 [L("Nachrichten senden", "Send Messages"), PermissionsBitField.Flags.SendMessages],
+                [L("Verbinden", "Connect"), PermissionsBitField.Flags.Connect],
                 [L("Mitglieder verschieben", "Move Members"), PermissionsBitField.Flags.MoveMembers],
                 [L("Mitglieder stummschalten", "Mute Members"), PermissionsBitField.Flags.MuteMembers],
                 [L("Mitglieder taub schalten", "Deafen Members"), PermissionsBitField.Flags.DeafenMembers],
-                [L("Spitznamen verwalten", "Manage Nicknames"), PermissionsBitField.Flags.ManageNicknames],
+                [L("Spitznamen ändern", "Change Nickname"), PermissionsBitField.Flags.ChangeNickname],
             ];
             const missingPerms = permissionChecks
                 .filter(([, flag]) => !(perms?.has(flag) ?? false))
                 .map(([label]) => `⚠️ ${label}`);
 
+            // Beide Rollen sind freiwillig: Ohne Troll-Rolle duerfen alle trollen.
+            const trollRoleSet = Boolean(config.trollRoleId && interaction.guild.roles.cache.has(config.trollRoleId));
             const setupItems = [
-                config.trollRoleId
+                trollRoleSet
                     ? L(`✅ Troll-Rolle: <@&${config.trollRoleId}>`, `✅ Troll role: <@&${config.trollRoleId}>`)
-                    : L("⚠️ Troll-Rolle fehlt – `/settrollrole`", "⚠️ Troll role missing – `/settrollrole`"),
+                    : L("⚪ Troll-Rolle: keine – alle dürfen trollen (`/settrollrole` schränkt ein)", "⚪ Troll role: none – everyone can troll (`/settrollrole` limits it)"),
                 config.roleId
-                    ? L(`✅ Auto-Move-Rolle: <@&${config.roleId}>`, `✅ Auto-move role: <@&${config.roleId}>`)
-                    : L("⚪ Auto-Move-Rolle (optional) – `/setrole`", "⚪ Auto-move role (optional) – `/setrole`"),
+                    ? L(`✅ Auto-Move-Rolle: <@&${config.roleId}> (ausschalten: \`/setrole\` ohne Rolle)`, `✅ Auto-move role: <@&${config.roleId}> (turn off: \`/setrole\` without a role)`)
+                    : L("⚪ Auto-Move-Rolle: aus (optional, `/setrole`)", "⚪ Auto-move role: off (optional, `/setrole`)"),
             ];
 
-            const overallOk = missingPerms.length === 0 && Boolean(config.trollRoleId);
+            const overallOk = missingPerms.length === 0;
 
             const embed = new EmbedBuilder()
                 .setColor(missingPerms.length ? 0xFF6B6B : overallOk ? 0x51cf66 : 0xFEE75C)
@@ -1940,7 +2158,7 @@ async function handleInteraction(interaction, dependencies) {
                             permLine(PermissionsBitField.Flags.MoveMembers, "Mitglieder verschieben", "Move Members"),
                             permLine(PermissionsBitField.Flags.MuteMembers, "Mitglieder stummschalten", "Mute Members"),
                             permLine(PermissionsBitField.Flags.DeafenMembers, "Mitglieder taub schalten", "Deafen Members"),
-                            permLine(PermissionsBitField.Flags.ManageNicknames, "Spitznamen verwalten", "Manage Nicknames"),
+                            permLine(PermissionsBitField.Flags.ChangeNickname, "Spitznamen ändern", "Change Nickname"),
                         ].join("\n"),
                         inline: true,
                     },
@@ -2715,52 +2933,6 @@ async function handleInteraction(interaction, dependencies) {
             return safeReply(interaction, { embeds: [statusEmbed], flags: [require("discord.js").MessageFlags.Ephemeral] });
         }
 
-        if (interaction.commandName === "testsetupdm") {
-            if (interaction.user.id !== OWNER_ID) {
-                const errorEmbed = new (require("discord.js").EmbedBuilder)()
-                    .setColor(0xED4245)
-                    .setTitle("Dev-Only")
-                    .setDescription("Only the bot owner can send this test DM!");
-                return safeReply(interaction, { embeds: [errorEmbed], flags: [require("discord.js").MessageFlags.Ephemeral] });
-            }
-
-            const { ActionRowBuilder, ButtonBuilder, ButtonStyle } = require("discord.js");
-            const setupUrl = dashboardPageUrl("serverconfig", { guildId: interaction.guild.id });
-
-            const reminderEmbed = new (require("discord.js").EmbedBuilder)()
-                .setColor(0x5865f2)
-                .setTitle("👋 You have unfinished setup")
-                .setDescription(
-                    `It looks like setup isn't complete yet for **${interaction.guild.name}**.\n\n` +
-                    "Click below to finish setup in the dashboard (roles, modules, logging and more)."
-                )
-                .addFields(
-                    { name: "Server", value: `${interaction.guild.name}\n\`${interaction.guild.id}\``, inline: true },
-                    { name: "Status", value: "Setup not detected", inline: true }
-                )
-                .setFooter({ text: "Bonk Setup Reminder" })
-                .setTimestamp();
-
-            const row = new ActionRowBuilder().addComponents(
-                new ButtonBuilder()
-                    .setLabel("Complete Setup")
-                    .setStyle(ButtonStyle.Link)
-                    .setURL(setupUrl)
-            );
-
-            try {
-                await interaction.user.send({ embeds: [reminderEmbed], components: [row] });
-                return safeReply(interaction, {
-                    content: "✅ Test-DM wurde dir geschickt.",
-                    flags: [require("discord.js").MessageFlags.Ephemeral]
-                });
-            } catch (error) {
-                return safeReply(interaction, {
-                    content: "❌ Konnte keine DM senden. Prüfe ob deine DMs fuer den Server aktiviert sind.",
-                    flags: [require("discord.js").MessageFlags.Ephemeral]
-                });
-            }
-        }
         if (interaction.commandName === "trollcolor") {
             const userPrefs = require("../utils/userPrefs");
             const raw = (interaction.options.getString("hex") || "").trim();
@@ -3336,9 +3508,15 @@ if (process.env.ZITAT_BOT_TOKEN && process.env.ZITAT_API_URL) {
     );
 }
 
+// Entwickler-Befehle: Sie funktionieren nur fuer den Bot-Besitzer und werden deshalb auch nur
+// auf seinen eigenen Servern registriert (siehe syncSlashCommands in index.js). Auf fremden
+// Servern standen sie bisher in der Befehlsliste und endeten fuer jeden mit "Dev-Only".
+const DEV_COMMAND_NAMES = ["globalstop", "addshield", "removeshield", "reloadcache", "synccommands", "dbstatus"];
+
 module.exports = {
     // Abgeschaltete Befehle raus, EN-Beschreibungen plus DE-Uebersetzung rein.
     commands: localizeCommands(commands),
+    DEV_COMMAND_NAMES,
     handleInteraction,
     handleQuoteContextMenu
 };

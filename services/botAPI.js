@@ -2828,13 +2828,30 @@ class BotAPIServer {
                     return res.status(400).json(APIResponse.badRequest('Role not found in guild'));
                 }
 
-                const { setGuildConfig } = require('../utils/config');
-                setGuildConfig(guild.id, { [configKey]: roleId || null });
+                const { getGuildConfig, setGuildConfig } = require('../utils/config');
+
+                // Dieselben Fallen wie bei /setrole und /settrollrole abfangen: @everyone als
+                // Auto-Move-Rolle (jeder wuerde dauerhaft verschoben) und dieselbe Rolle fuer
+                // Trollen und Auto-Move (wer trollen darf, wuerde selbst dauerhaft verschoben).
+                if (roleId && (configKey === 'roleId' || configKey === 'trollRoleId')) {
+                    if (configKey === 'roleId' && roleId === guild.id) {
+                        return res.status(400).json(APIResponse.badRequest('@everyone cannot be the auto-move role'));
+                    }
+                    const current = getGuildConfig(guild.id);
+                    const otherRoleId = configKey === 'roleId' ? current.trollRoleId : current.roleId;
+                    if (otherRoleId && otherRoleId === roleId) {
+                        return res.status(409).json(APIResponse.error('Troll role and auto-move role must be different roles', 'GUILD_CONFIG_SAME_ROLE', 409));
+                    }
+                }
+
+                // @everyone als Troll-Rolle bedeutet "alle duerfen": wie keine Rolle speichern.
+                const storedRoleId = configKey === 'trollRoleId' && roleId === guild.id ? null : (roleId || null);
+                setGuildConfig(guild.id, { [configKey]: storedRoleId });
 
                 res.json(APIResponse.success({
                     guildId: guild.id,
                     key: configKey,
-                    roleId: roleId || null,
+                    roleId: storedRoleId,
                 }, 'Guild config updated', 'GUILD_CONFIG_UPDATED'));
             } catch (error) {
                 res.status(500).json(APIResponse.error(error.message, 'GUILD_CONFIG_UPDATE_FAILED'));
@@ -7011,6 +7028,8 @@ class BotAPIServer {
                             permissions: {
                                 administrator: botPerms?.has(PermissionsBitField.Flags.Administrator) ?? false,
                                 manageNicknames: botPerms?.has(PermissionsBitField.Flags.ManageNicknames) ?? false,
+                                changeNickname: botPerms?.has(PermissionsBitField.Flags.ChangeNickname) ?? false,
+                                connect: botPerms?.has(PermissionsBitField.Flags.Connect) ?? false,
                                 moveMembers: botPerms?.has(PermissionsBitField.Flags.MoveMembers) ?? false,
                                 muteMembers: botPerms?.has(PermissionsBitField.Flags.MuteMembers) ?? false,
                                 manageRoles: botPerms?.has(PermissionsBitField.Flags.ManageRoles) ?? false,
@@ -8042,11 +8061,18 @@ class BotAPIServer {
                 fix: 'Aktiviere "Deafen Members" für die Bot-Rolle.',
             },
             {
-                key: 'manageNicknames',
-                label: 'Manage Nicknames',
-                ok: botPerms?.has(PermissionsBitField.Flags.ManageNicknames) ?? false,
-                impact: 'Mirror/Nickname-Effekte können fehlschlagen.',
-                fix: 'Aktiviere "Manage Nicknames" für die Bot-Rolle.',
+                key: 'connect',
+                label: 'Connect',
+                ok: botPerms?.has(PermissionsBitField.Flags.Connect) ?? false,
+                impact: 'Elevator kann niemanden in Voice-Kanäle verschieben.',
+                fix: 'Aktiviere "Connect" für die Bot-Rolle.',
+            },
+            {
+                key: 'changeNickname',
+                label: 'Change Nickname',
+                ok: (botPerms?.has(PermissionsBitField.Flags.ChangeNickname) || botPerms?.has(PermissionsBitField.Flags.ManageNicknames)) ?? false,
+                impact: 'Mirror kann den Namen nicht übernehmen.',
+                fix: 'Aktiviere "Change Nickname" für die Bot-Rolle.',
             },
             {
                 key: 'manageRoles',
@@ -8054,13 +8080,6 @@ class BotAPIServer {
                 ok: botPerms?.has(PermissionsBitField.Flags.ManageRoles) ?? false,
                 impact: 'Rollenbasierte Automationen und Fixes sind eingeschränkt.',
                 fix: 'Aktiviere "Manage Roles" für die Bot-Rolle.',
-            },
-            {
-                key: 'trollRoleConfigured',
-                label: 'Troll Role configured',
-                ok: !!config.trollRoleId,
-                impact: 'Ohne Troll Role ist unklar, wer Troll-Commands nutzen darf.',
-                fix: 'Nutze im Server /settrollrole @Rolle.',
             },
         ];
 
@@ -8499,6 +8518,9 @@ class BotAPIServer {
                 administrator: botPerms?.has(PermissionsBitField.Flags.Administrator) ?? false,
                 manageRoles: botPerms?.has(PermissionsBitField.Flags.ManageRoles) ?? false,
                 manageNicknames: botPerms?.has(PermissionsBitField.Flags.ManageNicknames) ?? false,
+                // Fuer /mirror aendert Bonk nur den eigenen Spitznamen, dafuer reicht "Change Nickname".
+                changeNickname: botPerms?.has(PermissionsBitField.Flags.ChangeNickname) ?? false,
+                connect: botPerms?.has(PermissionsBitField.Flags.Connect) ?? false,
                 moveMembers: botPerms?.has(PermissionsBitField.Flags.MoveMembers) ?? false,
                 muteMembers: botPerms?.has(PermissionsBitField.Flags.MuteMembers) ?? false,
                 deafenMembers: botPerms?.has(PermissionsBitField.Flags.DeafenMembers) ?? false,

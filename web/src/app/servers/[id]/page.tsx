@@ -13,15 +13,19 @@ export default async function Overview({ params }: { params: Promise<{ id: strin
   const perms = guild.permissions;
   const admin = Boolean(perms.administrator);
   const c = d.dash.checks;
+  // Die Troll-Rolle ist freiwillig (ohne sie duerfen alle trollen), der Punkt ist also immer
+  // erledigt und zeigt nur, was gerade gilt. Eine geloeschte Rolle zaehlt wie keine.
+  const trollRoleName = guild.config.trollRoleId ? guild.config.trollRoleName : null;
   const checks = [
     {
-      ok: Boolean(guild.config.trollRoleId),
+      ok: true,
       title: c.trollRole[0],
-      text: guild.config.trollRoleId ? fill(c.trollRole[1], { name: guild.config.trollRoleName ?? '' }) : c.trollRole[2],
-      href: `/servers/${id}/settings`,
+      text: trollRoleName ? fill(c.trollRole[1], { name: trollRoleName }) : c.trollRole[2],
+      href: null as string | null,
     },
-    ...(['moveMembers', 'muteMembers', 'deafenMembers', 'manageNicknames'] as const).map((k) => ({
-      ok: admin || Boolean(perms[k]),
+    ...(['moveMembers', 'connect', 'muteMembers', 'deafenMembers', 'changeNickname'] as const).map((k) => ({
+      // Fuer /mirror aendert Bonk nur den eigenen Spitznamen; "Spitznamen verwalten" schliesst das ein.
+      ok: admin || Boolean(perms[k]) || (k === 'changeNickname' && Boolean(perms.manageNicknames)),
       title: c[k][0],
       text: c[k][1],
       href: null as string | null,

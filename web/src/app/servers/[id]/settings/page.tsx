@@ -23,7 +23,7 @@ export default async function Settings({ params, searchParams }: { params: Promi
     <div className="space-y-6">
       <h1 className="text-2xl font-semibold tracking-tight">{d.dash.settingsTitle}</h1>
       {saved && <div className="rounded-lg border border-success/40 bg-success/10 px-4 py-2 text-sm">✅ {d.dash.saved}</div>}
-      {error && <div className="rounded-lg border border-danger/40 bg-danger/10 px-4 py-2 text-sm">⚠️ {d.dash.saveFailed}</div>}
+      {error && <div className="rounded-lg border border-danger/40 bg-danger/10 px-4 py-2 text-sm">⚠️ {error === 'same' ? d.dash.sameRole : d.dash.saveFailed}</div>}
       <div className="grid gap-4 xl:grid-cols-3">
         {(Object.keys(current) as (keyof typeof current)[]).map((key) => (
           <form key={key} action={saveRole} className="card flex flex-col gap-3 p-5">

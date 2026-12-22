@@ -6,6 +6,7 @@ const {
     GatewayIntentBits,
     REST,
     Routes,
+    ChannelType,
     PermissionsBitField,
     EmbedBuilder,
     ActionRowBuilder,
@@ -60,7 +61,7 @@ const {
 } = require("./utils/config");
 const { getDbStatus } = require("./utils/db");
 const { MIGRATED_TO_ESELMODERATOR, migrationRedirectMessage } = require("./utils/eselModeratorMigration");
-const { commands, handleInteraction } = require("./commands/index");
+const { commands, handleInteraction, DEV_COMMAND_NAMES } = require("./commands/index");
 const { createLogger } = require("./services/logger");
 const { createTrollManager } = require("./services/trolls");
 const { createBackupManager } = require("./services/backup");
@@ -119,43 +120,6 @@ const COMMAND_REGISTRATION_FILE = path.join(__dirname, "data", "command-registra
 function parseEnvBool(value, defaultValue = false) {
     if (value === undefined || value === null || value === "") return defaultValue;
     return ["1", "true", "yes", "on"].includes(String(value).trim().toLowerCase());
-}
-
-function buildDashboardSetupUrl(guildId) {
-    const baseUrl = String(process.env.DASHBOARD_PUBLIC_URL || process.env.DASHBOARD_URL || "https://txxle.de/bonk")
-        .trim()
-        .replace(/\/+$/, "");
-    const id = /^\d{15,25}$/.test(String(guildId || "")) ? String(guildId) : "";
-    return id ? `${baseUrl}/servers/${id}/settings` : `${baseUrl}/servers`;
-}
-
-function hasInitialGuildSetup(config = {}) {
-    const modules = config?.modules && typeof config.modules === "object" ? config.modules : {};
-    const welcome = config?.welcome && typeof config.welcome === "object" ? config.welcome : {};
-    const logging = config?.logging && typeof config.logging === "object" ? config.logging : {};
-    const automod = config?.automod && typeof config.automod === "object" ? config.automod : {};
-
-    const hasRolesConfigured = !!(config.roleId || config.trollRoleId || welcome.autoroleId);
-    const hasCoreModuleEnabled = ["welcome", "logging", "automod", "moderation", "tickets", "leveling", "social"]
-        .some(moduleKey => parseBoolean(modules[moduleKey]));
-    const hasWelcomeConfigured = !!(
-        welcome.welcomeChannelId ||
-        welcome.goodbyeChannelId ||
-        welcome.channelId ||
-        parseBoolean(welcome.welcomeEnabled) ||
-        parseBoolean(welcome.goodbyeEnabled) ||
-        parseBoolean(welcome.dmEnabled) ||
-        parseBoolean(welcome.autoroleEnabled)
-    );
-    const hasLoggingConfigured = !!(logging.channelId || parseBoolean(logging.enabled));
-    const hasAutoModConfigured = !!(
-        parseBoolean(automod.enabled) ||
-        parseBoolean(automod.blockInvites) ||
-        parseBoolean(automod.blockSpam) ||
-        parseBoolean(automod.blockMassMentions)
-    );
-
-    return hasRolesConfigured || hasCoreModuleEnabled || hasWelcomeConfigured || hasLoggingConfigured || hasAutoModConfigured;
 }
 
 function loadGlobalStop() {
@@ -1095,8 +1059,20 @@ async function openTicketForInteraction(interaction, reason = "Opened from ticke
     return result;
 }
 
-function getCommandHash() {
-    return crypto.createHash("sha256").update(JSON.stringify(commands)).digest("hex");
+// Entwickler-Befehle (/globalstop, /addshield, ...) gibt es nur auf den eigenen Servern des
+// Besitzers: dem Dev-Server und Servern, die ihm gehoeren. Ueberall sonst tauchen sie in der
+// Befehlsliste gar nicht erst auf.
+const DEV_COMMAND_SET = new Set(DEV_COMMAND_NAMES);
+const publicCommands = commands.filter(command => !DEV_COMMAND_SET.has(command.name));
+
+function hashCommands(list) {
+    return crypto.createHash("sha256").update(JSON.stringify(list)).digest("hex");
+}
+
+function isDevCommandGuild(guildId) {
+    if (String(guildId) === String(DEV_GUILD_ID)) return true;
+    const guild = client.guilds.cache.get(String(guildId));
+    return Boolean(guild && guild.ownerId === OWNER_ID);
 }
 
 async function getTargetGuilds(guildIds = null) {
@@ -1125,11 +1101,16 @@ async function syncSlashCommands({ reason = "manual", guildIds = null, force = f
     const state = readJsonFile(COMMAND_REGISTRATION_FILE, { guilds: {} });
     state.guilds = state.guilds || {};
 
-    const commandHash = getCommandHash();
+    // Zwei Befehlssaetze, also zwei Hashes: Jeder Server wird mit dem Satz verglichen, der fuer
+    // ihn gilt. So werden nach einer Aenderung genau die betroffenen Server neu registriert.
+    const commandHash = hashCommands(commands);
+    const publicCommandHash = hashCommands(publicCommands);
+    const commandSetFor = (guildId) => isDevCommandGuild(guildId)
+        ? { body: commands, hash: commandHash }
+        : { body: publicCommands, hash: publicCommandHash };
     const shouldForce = force || parseEnvBool(process.env.COMMAND_REGISTRATION_FORCE, false);
     const clearGlobal = parseEnvBool(process.env.COMMAND_REGISTRATION_CLEAR_GLOBAL, false);
     const guilds = await getTargetGuilds(guildIds);
-    const hashChanged = state.commandHash !== commandHash;
     const targets = [];
 
     if (clearGlobal && (shouldForce || state.globalClearedHash !== commandHash)) {
@@ -1139,7 +1120,7 @@ async function syncSlashCommands({ reason = "manual", guildIds = null, force = f
     }
 
     for (const [guildId, oauthGuild] of guilds) {
-        if (shouldForce || hashChanged || state.guilds[guildId] !== commandHash) {
+        if (shouldForce || state.guilds[guildId] !== commandSetFor(guildId).hash) {
             targets.push([guildId, oauthGuild]);
         }
     }
@@ -1153,11 +1134,12 @@ async function syncSlashCommands({ reason = "manual", guildIds = null, force = f
     const failures = [];
     for (const [guildId, oauthGuild] of targets) {
         try {
+            const commandSet = commandSetFor(guildId);
             await rest.put(
                 Routes.applicationGuildCommands(client.user.id, guildId),
-                { body: commands }
+                { body: commandSet.body }
             );
-            state.guilds[guildId] = commandHash;
+            state.guilds[guildId] = commandSet.hash;
             successCount++;
             console.log(`✅ Commands registered for guild: ${oauthGuild.name || guildId} (${guildId})`);
         } catch (err) {
@@ -1213,6 +1195,8 @@ trollManager.registerEvents();
 const {
     startAutoMove,
     stopAutoMove,
+    pauseAutoMove,
+    countElevatorTargets,
     startGhostVisit,
     startSilentPost,
     startMirror,
@@ -1646,153 +1630,61 @@ client.on("guildCreate", async (guild) => {
     syncSlashCommands({ reason: `guildCreate:${guild.id}`, guildIds: [guild.id], force: true })
         .catch(error => console.warn(`⚠️ Failed to sync commands for new guild ${guild.id}: ${error.message}`));
 
-    // Einmaliger Hinweis im Systemkanal (nur wenn der Bot dort schreiben darf): /news und Support-Server.
+    // Beitrittszeit merken (fuer Auswertungen, wie lange Server bleiben). Frueher stand sie nur
+    // nebenbei in setupReminderSentAt der Besitzer-DM, und die gibt es nicht mehr.
+    setGuildConfig(guild.id, { botJoinedAt: Date.now() });
+
+    // Genau EINE kurze Begruessung: im Systemkanal, sonst im ersten Textkanal, in dem Bonk
+    // schreiben darf. Frueher kamen zwei Nachrichten im Server und dazu eine DM an den Besitzer,
+    // die Bonk als "noch nicht eingerichtet" meldete.
     try {
-        const sysChannel = guild.systemChannel;
-        const canPost = sysChannel?.permissionsFor(guild.members.me)?.has([PermissionsBitField.Flags.ViewChannel, PermissionsBitField.Flags.SendMessages, PermissionsBitField.Flags.EmbedLinks]);
-        if (canPost) {
-            const L = makeL(langOf(guild.preferredLocale));
-            await sysChannel.send({
-                embeds: [new EmbedBuilder()
-                    .setColor(0x5865f2)
-                    .setTitle("Bonk")
-                    .setDescription(L(
-                        `Danke fürs Einladen! Mit \`/help\` siehst du alle Befehle. Mit \`/news\` bekommst du Neuigkeiten zu Bonk in einen Kanal. Hilfe und Ideen: ${PRICING.SUPPORT_INVITE}`,
-                        `Thanks for adding me! \`/help\` shows all commands. \`/news\` sends Bonk news into a channel. Help and ideas: ${PRICING.SUPPORT_INVITE}`))],
-            });
-        }
-    } catch (error) {
-        console.warn(`Hinweis im Systemkanal fehlgeschlagen fuer ${guild.id}: ${error.message}`);
-    }
-
-    // Send a setup reminder DM only when the guild has no meaningful setup yet.
-    try {
-        const config = getGuildConfig(guild.id);
-        const setupDone = hasInitialGuildSetup(config);
-        const reminderSentAt = Number(config?.setupReminderSentAt || 0);
-
-        if (!setupDone && !reminderSentAt) {
-            const ownerMember = await guild.fetchOwner().catch(() => null);
-            if (ownerMember?.user) {
-                const L = makeL(langOf(guild.preferredLocale));
-                const setupUrl = buildDashboardSetupUrl(guild.id);
-                const reminderEmbed = new EmbedBuilder()
-                    .setColor(0x5865f2)
-                    .setTitle(L("👋 Bonk ist noch nicht eingerichtet", "👋 You have unfinished setup"))
-                    .setDescription(L(
-                        `Auf **${guild.name}** fehlt noch die Einrichtung.\n\nLeg mit \`/settrollrole\` fest, wer trollen darf, oder richte alles im Dashboard ein.`,
-                        `It looks like setup isn't complete yet for **${guild.name}**.\n\nUse \`/settrollrole\` to choose who can troll, or finish setup in the dashboard.`
-                    ))
-                    .addFields(
-                        { name: "Server", value: `${guild.name}\n\`${guild.id}\``, inline: true },
-                        { name: "Status", value: L("Noch nicht eingerichtet", "Setup not detected"), inline: true }
-                    )
-                    .setFooter({ text: L("Bonk-Einrichtung", "Bonk setup reminder") })
-                    .setTimestamp();
-
-                const row = new ActionRowBuilder().addComponents(
-                    new ButtonBuilder()
-                        .setLabel(L("Einrichtung abschließen", "Complete Setup"))
-                        .setStyle(ButtonStyle.Link)
-                        .setURL(setupUrl)
-                );
-
-                await ownerMember.user.send({ embeds: [reminderEmbed], components: [row] });
-                setGuildConfig(guild.id, { setupReminderSentAt: Date.now() });
-                console.log(`✅ Setup reminder DM sent to owner for ${guild.name}`);
-            } else {
-                console.log(`ℹ️ Could not resolve owner for setup reminder in ${guild.name}`);
-            }
-        }
-    } catch (error) {
-        console.warn(`⚠️ Setup reminder DM failed for ${guild.name}: ${error.message}`);
-    }
-
-    // Send welcome message to first available text channel
-    try {
-        let me = guild.members.me;
-        if (!me) {
-            try { me = await guild.members.fetchMe(); } catch (_) {}
-        }
-
-        const channels = guild.channels.cache
-            .filter(c => c.isTextBased() && !c.isThread())
-            .sort((a, b) => a.position - b.position);
-
+        const me = guild.members.me || await guild.members.fetchMe().catch(() => null);
         const L = makeL(langOf(guild.preferredLocale));
-        const tier = PRICING.TIERS.pro;
-        const dur = (ms) => PRICING.formatDuration(ms, langOf(guild.preferredLocale));
+
+        const title = L("🔨 Bonk ist da!", "🔨 Bonk is here!");
+        const intro = L(
+            "Danke fürs Einladen! Bonk ist sofort startklar, ganz ohne Einrichtung.",
+            "Thanks for adding me! Bonk is ready to go right away, no setup needed.");
+        const tryIt = L(
+            "Geh in einen Voice-Kanal und tippe `/elevator @user` – das klappt auch mit dir selbst. Alle Befehle zeigt `/help`.",
+            "Join a voice channel and type `/elevator @user` – it works on yourself too. `/help` shows all commands.");
+        const forAdmins = L(
+            "`/settrollrole @Rolle` – nur diese Rolle darf trollen (sonst alle)\n`/setup` – prüft, ob Bonk alle Rechte hat\n`/news` – Neuigkeiten zu Bonk in einen Kanal holen",
+            "`/settrollrole @role` – only this role can troll (otherwise everyone)\n`/setup` – checks that Bonk has all permissions\n`/news` – get Bonk news in a channel");
+        const support = L(`Hilfe und Ideen: ${PRICING.SUPPORT_INVITE}`, `Help and ideas: ${PRICING.SUPPORT_INVITE}`);
+        const tryItTitle = L("🚀 Gleich ausprobieren", "🚀 Try it now");
+        const adminTitle = L("⚙️ Für Admins (freiwillig)", "⚙️ For admins (optional)");
+
         const welcomeEmbed = new EmbedBuilder()
             .setColor(0x667eea)
-            .setTitle(L("🔨 Bonk – Willkommen!", "🔨 Bonk – Welcome!"))
-            .setDescription(L("Danke fürs Einladen! 🎉 Ich bringe Chaos in eure Voice-Channels.",
-                "Thanks for adding me! 🎉 I'm here to bring some chaos to your voice channels."))
+            .setTitle(title)
+            .setDescription(intro)
             .addFields(
-                {
-                    name: L("⚡ SCHNELLSTART (30 Sekunden)", "⚡ QUICK START (30 seconds)"),
-                    value: L(
-                        "1️⃣ `/settrollrole @Rolle` (nur Admins) – wer trollen darf\n" +
-                        "2️⃣ `/setrole @Rolle` – Mitglieder damit werden automatisch verschoben\n" +
-                        "3️⃣ `/help` – alle Befehle\n" +
-                        "4️⃣ `/elevator @user` – los geht's!",
-                        "1️⃣ `/settrollrole @Role` (admin only) – who can use troll commands\n" +
-                        "2️⃣ `/setrole @Role` – members with this role get auto-moved\n" +
-                        "3️⃣ `/help` – all commands\n" +
-                        "4️⃣ `/elevator @user` – let the fun begin!"
-                    ),
-                    inline: false
-                },
-                {
-                    name: L("🎮 Was ich kann", "🎮 What I can do"),
-                    value: L(
-                        "• 🚀 **Elevator** – schickt Leute zufällig durch die Voice-Channels\n" +
-                        `• 👻 **Ghost** – spukt ${dur(tier.trollDurationMs)} lang\n` +
-                        "• 🔇 **Mute** – zufällige Mute-Schübe\n" +
-                        "• 🪞 **Mirror** – spiegelt jemanden\n" +
-                        "• 📞 **Deafen** – zufällige Taub-Schübe\n" +
-                        "• 💥 **Presets** – mehrere Effekte auf einmal\n" +
-                        "• 🛡️ **Shields** – Schutz vor Trolls",
-                        "• 🚀 **Elevator** – moves users randomly through voice channels\n" +
-                        `• 👻 **Ghost** – haunts someone for ${dur(tier.trollDurationMs)}\n` +
-                        "• 🔇 **Mute** – random mute bursts\n" +
-                        "• 🪞 **Mirror** – mirrors someone\n" +
-                        "• 📞 **Deafen** – random deafen bursts\n" +
-                        "• 💥 **Presets** – several effects at once\n" +
-                        "• 🛡️ **Shields** – protection from trolls"
-                    ),
-                    inline: false
-                },
-                {
-                    name: L("🛡️ SHIELDS (kostenloser Schutz)", "🛡️ SHIELDS (free protection)"),
-                    value: L(
-                        `\`/claim\` – ein kostenloses Shield alle ${dur(tier.shieldClaimCooldownMs)}\n\`/shield\` – ${dur(tier.shieldDurationMs)} immun\n\`/checkshield\` – dein Status`,
-                        `\`/claim\` – a free shield every ${dur(tier.shieldClaimCooldownMs)}\n\`/shield\` – ${dur(tier.shieldDurationMs)} of immunity\n\`/checkshield\` – your status`
-                    ),
-                    inline: false
-                },
-                {
-                    name: L("💬 Support", "💬 Support"),
-                    value: L(`Fragen, Ideen oder Bugs? ${PRICING.SUPPORT_INVITE}`, `Questions, ideas or bugs? ${PRICING.SUPPORT_INVITE}`),
-                    inline: false
-                }
-            )
-            .setFooter({ text: L("/help zeigt alle Befehle • Viel Spaß! 😈", "Run /help for all commands • Have fun! 😈") })
-            .setTimestamp();
+                { name: tryItTitle, value: tryIt, inline: false },
+                { name: adminTitle, value: forAdmins, inline: false },
+                { name: "💬 Support", value: support, inline: false }
+            );
+        // Ohne "Links einbetten" kaeme ein Embed leer an, dann dieselbe Nachricht als Text.
+        const welcomeText = `**${title}**\n${intro}\n\n**${tryItTitle}**\n${tryIt}\n\n**${adminTitle}**\n${forAdmins}\n\n${support}`;
+
+        const textChannels = [...guild.channels.cache.values()]
+            .filter(channel => channel.type === ChannelType.GuildText)
+            .sort((a, b) => a.rawPosition - b.rawPosition);
+        const candidates = [guild.systemChannel, ...textChannels]
+            .filter((channel, index, all) => channel && all.indexOf(channel) === index);
 
         let sent = false;
-        for (const [, channel] of channels) {
-            // Skip if we know we lack permissions
-            if (me) {
-                const perms = me.permissionsIn?.(channel) ?? channel.permissionsFor?.(me);
-                if (!perms?.has(['ViewChannel', 'SendMessages'])) continue;
-            }
+        for (const channel of candidates) {
+            const perms = me ? channel.permissionsFor(me) : null;
+            if (me && !perms?.has([PermissionsBitField.Flags.ViewChannel, PermissionsBitField.Flags.SendMessages])) continue;
+            const useEmbed = !me || perms.has(PermissionsBitField.Flags.EmbedLinks);
             try {
-                await channel.send({ embeds: [welcomeEmbed] });
+                await channel.send(useEmbed ? { embeds: [welcomeEmbed] } : { content: welcomeText });
                 console.log(`✅ Welcome message sent to ${guild.name} (#${channel.name})`);
                 sent = true;
                 break;
             } catch (_) {
-                // No permission in this channel, try next
+                // Hier doch nicht erlaubt: naechsten Kanal versuchen.
             }
         }
         if (!sent) console.log(`ℹ️ No writable channel found for welcome message in ${guild.name}`);
@@ -1803,6 +1695,8 @@ client.on("guildCreate", async (guild) => {
 
 client.on("guildDelete", async (guild) => {
     hubLog?.onLeave(guild);
+    // Zeitpunkt merken, damit sich spaeter auswerten laesst, wie lange Server bleiben.
+    setGuildConfig(guild.id, { botLeftAt: Date.now() });
     await logToMaster({
         title: "🏚️ Bot Removed from Server",
         description: `**${guild.name}** kicked the bot`,
@@ -3165,6 +3059,8 @@ client.on("interactionCreate", async (interaction) => {
             incrementStat,
             startAutoMove,
             stopAutoMove,
+            pauseAutoMove,
+            countElevatorTargets,
             startGhostVisit,
             startSilentPost,
             startMirror,

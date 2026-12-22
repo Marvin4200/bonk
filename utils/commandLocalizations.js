@@ -26,12 +26,12 @@ const L10N = {
     mirror: { d: ["🪞 Mirror a user for a while", "🪞 Spiegle jemanden eine Weile"], o: { user: ["The user to mirror", "Wen du spiegeln willst"] } },
     deafen: { d: ["📞 Randomly deafen a user for a while", "📞 Mach jemanden eine Weile zufällig taub"], o: { user: ["The user to deafen", "Wen du taub machen willst"] } },
     setrole: {
-        d: ["⚙️ Set the auto-move role – members with it get moved around in voice", "⚙️ Auto-Move-Rolle setzen – Mitglieder damit werden im Voice verschoben"],
-        o: { role: ["The role", "Die Rolle"] },
+        d: ["⚙️ Permanent elevator for one role – run without a role to turn it off (admins)", "⚙️ Dauer-Fahrstuhl für eine Rolle – ohne Rolle aufgerufen: aus (Admins)"],
+        o: { role: ["The role (leave empty to turn it off)", "Die Rolle (leer lassen = ausschalten)"] },
     },
     settrollrole: {
-        d: ["🔐 Set the troll role – only members with it can use troll commands", "🔐 Troll-Rolle setzen – nur Mitglieder damit dürfen trollen"],
-        o: { role: ["The role", "Die Rolle"] },
+        d: ["🔐 Limit troll commands to one role – without a role everyone can troll (admins)", "🔐 Troll-Befehle auf eine Rolle beschränken – ohne Rolle dürfen alle (Admins)"],
+        o: { role: ["The role (leave empty = everyone)", "Die Rolle (leer lassen = alle)"] },
     },
     news: {
         d: ["📰 Get Bonk news in a channel of your server", "📰 Bonk-Neuigkeiten in einem Kanal deines Servers"],

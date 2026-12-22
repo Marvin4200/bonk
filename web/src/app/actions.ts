@@ -38,5 +38,6 @@ export async function saveRole(form: FormData): Promise<void> {
     redirect(`/servers/${guildId}/settings?error=1`);
   }
   const res = await setGuildConfig(guildId, session.user.id, key, roleId);
-  redirect(`/servers/${guildId}/settings?${res.ok ? 'saved' : 'error'}=1`);
+  // 409: Troll-Rolle und Auto-Move-Rolle waeren dieselbe Rolle, das lehnt die Bot-API ab.
+  redirect(`/servers/${guildId}/settings?${res.ok ? 'saved=1' : res.status === 409 ? 'error=same' : 'error=1'}`);
 }

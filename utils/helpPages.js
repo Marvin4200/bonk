@@ -7,45 +7,55 @@ const { EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle } = require("
 const PRICING = require("./pricing");
 const { makeL } = require("./i18n");
 
-const PAGES = ["setup", "trolls", "shields", "other"];
+// /help oeffnet die Troll-Seite: Bonk braucht keine Einrichtung mehr, also zuerst der Spass.
+const PAGES = ["trolls", "shields", "setup", "other"];
 
 function buildHelpEmbeds(lang, { config = {}, dashboardUrl, supportUrl } = {}) {
     const L = makeL(lang);
     const tier = PRICING.TIERS.pro; // Seit dem Wegfall von Premium gilt fuer alle die fruehere Pro-Stufe.
     const dur = (ms) => PRICING.formatDuration(ms, lang);
-    const notSet = L("❌ Nicht gesetzt", "❌ Not set");
-    const roleDisplay = config.roleId ? `<@&${config.roleId}>` : notSet;
-    const trollRoleDisplay = config.trollRoleId ? `<@&${config.trollRoleId}>` : notSet;
+    // Beide Rollen sind freiwillig. Ohne Troll-Rolle duerfen alle trollen.
+    const trollRoleLine = config.trollRoleId
+        ? L(`**Troll-Rolle:** <@&${config.trollRoleId}> – nur sie darf trollen`, `**Troll role:** <@&${config.trollRoleId}> – only this role can troll`)
+        : L("**Troll-Rolle:** keine – alle dürfen trollen", "**Troll role:** none – everyone can troll");
+    // Die Auto-Move-Rolle (/setrole) steht hier nur, wenn sie gesetzt ist: als Hinweis, was sie
+    // tut und wie man sie wieder ausschaltet. Beworben wird sie nicht mehr.
+    const autoMoveLine = config.roleId
+        ? L(`\n**Auto-Move-Rolle:** <@&${config.roleId}> – wer sie hat, wird im Voice dauerhaft verschoben. Ausschalten: \`/setrole\` ohne Rolle`,
+            `\n**Auto-move role:** <@&${config.roleId}> – anyone with it gets moved around in voice permanently. Turn off: \`/setrole\` without a role`)
+        : "";
 
     return {
         setup: new EmbedBuilder()
             .setColor(0x5865F2)
-            .setTitle(L("⚙️ EINRICHTUNG (zuerst!)", "⚙️ SETUP (required first!)"))
-            .setDescription(L("Admins müssen zuerst diese Befehle ausführen:", "Admins must run these commands first:"))
+            .setTitle(L("⚙️ EINSTELLUNGEN (freiwillig)", "⚙️ SETTINGS (optional)"))
+            .setDescription(L("Bonk läuft ohne Einrichtung. Standardmäßig dürfen alle trollen, Admins können das hier anpassen.",
+                "Bonk works without any setup. By default everyone can troll, and admins can change that here."))
             .addFields(
                 {
-                    name: L("1️⃣ /settrollrole @rolle", "1️⃣ /settrollrole @role"),
-                    value: L("🔐 Lege fest, wer Troll-Befehle nutzen darf\n*(nur Admins)*", "🔐 Choose who can use troll commands\n*(admin-only)*"),
+                    name: L("🔐 /settrollrole @rolle", "🔐 /settrollrole @role"),
+                    value: L("Nur diese Rolle darf Troll-Befehle nutzen\nOhne Rolle aufgerufen: wieder alle\n*(nur Admins)*",
+                        "Only this role can use troll commands\nRun without a role: everyone again\n*(admin-only)*"),
                 },
                 {
-                    name: L("2️⃣ /setrole @rolle", "2️⃣ /setrole @role"),
-                    value: L("🚀 Mitglieder mit dieser Rolle werden im Voice automatisch verschoben\n*(Troll-Rolle nötig)*",
-                        "🚀 Members with this role get auto-moved in voice\n*(troll role required)*"),
+                    name: "✅ /setup",
+                    value: L("Prüft, ob Bonk alle Rechte hat", "Checks that Bonk has all permissions"),
                 },
                 {
                     name: "📰 /news",
-                    value: L("Neuigkeiten zu Bonk in einem Kanal deines Servers\n*(nur Admins, optional)*", "Bonk news in a channel of your server\n*(admin-only, optional)*"),
+                    value: L("Neuigkeiten zu Bonk in einem Kanal deines Servers\n*(nur Admins)*", "Bonk news in a channel of your server\n*(admin-only)*"),
                 },
                 {
-                    name: L("📋 Aktuelle Einrichtung", "📋 Current setup"),
-                    value: L(`**Troll-Rolle:** ${trollRoleDisplay}\n**Auto-Move-Rolle:** ${roleDisplay}`,
-                        `**Troll role:** ${trollRoleDisplay}\n**Auto-move role:** ${roleDisplay}`),
+                    name: L("📋 Aktuell", "📋 Current"),
+                    value: trollRoleLine + autoMoveLine,
                 }
             ),
         trolls: new EmbedBuilder()
             .setColor(0xED4245)
             .setTitle(L("😈 TROLL-BEFEHLE", "😈 TROLL COMMANDS"))
-            .setDescription(L("Der ganze Spaß! (Troll-Rolle nötig)", "All the fun stuff! (troll role required)"))
+            .setDescription(config.trollRoleId
+                ? L(`Der ganze Spaß! Auf diesem Server nur mit <@&${config.trollRoleId}>.`, `All the fun stuff! On this server only with <@&${config.trollRoleId}>.`)
+                : L("Der ganze Spaß! Das Ziel muss in einem Voice-Kanal sein.", "All the fun stuff! The target has to be in a voice channel."))
             .addFields(
                 { name: "🚀 /elevator @user", value: L("Schickt bis zu 3 Leute zufällig durch die Voice-Channels", "Moves up to 3 users randomly through voice channels") },
                 { name: "👻 /ghost @user", value: L(`Spukt ${dur(tier.trollDurationMs)} lang um jemanden herum`, `Haunts someone for ${dur(tier.trollDurationMs)}`) },
@@ -83,7 +93,6 @@ function buildHelpEmbeds(lang, { config = {}, dashboardUrl, supportUrl } = {}) {
             .setTitle(L("📊 WEITERE BEFEHLE", "📊 OTHER COMMANDS"))
             .addFields(
                 { name: "📊 /status [user]", value: L("Bot-Status und aktive Trolls, optional für einen Nutzer", "Bot status and active trolls, optionally for one user") },
-                { name: "✅ /setup", value: L("Prüft Einrichtung und fehlende Rechte", "Checks setup and missing permissions") },
                 { name: "🔔 /notifysettings", value: L("DM, wenn du getrollt wirst (an/aus)", "DM when you're being trolled (on/off)") },
                 { name: "🌐 /dashboard", value: L("Links zum Dashboard", "Dashboard links") },
                 { name: "📨 /invite", value: L("Bonk auf deinen Server holen", "Add Bonk to your server") },
@@ -96,9 +105,9 @@ function buildHelpEmbeds(lang, { config = {}, dashboardUrl, supportUrl } = {}) {
 function buildHelpButtons(lang, dashboardUrl) {
     const L = makeL(lang);
     return new ActionRowBuilder().addComponents(
-        new ButtonBuilder().setCustomId("help_setup").setLabel(L("⚙️ Einrichtung", "⚙️ Setup")).setStyle(ButtonStyle.Primary),
         new ButtonBuilder().setCustomId("help_trolls").setLabel("😈 Trolls").setStyle(ButtonStyle.Danger),
         new ButtonBuilder().setCustomId("help_shields").setLabel("🛡️ Shields").setStyle(ButtonStyle.Success),
+        new ButtonBuilder().setCustomId("help_setup").setLabel(L("⚙️ Einstellungen", "⚙️ Settings")).setStyle(ButtonStyle.Primary),
         new ButtonBuilder().setCustomId("help_other").setLabel(L("📊 Weiteres", "📊 Other")).setStyle(ButtonStyle.Secondary),
         new ButtonBuilder().setLabel("🌐 Dashboard").setStyle(ButtonStyle.Link).setURL(`${dashboardUrl}/`)
     );

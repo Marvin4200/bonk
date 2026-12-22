@@ -43,6 +43,66 @@ function createTrollManager({
     const activeMirror = new Map();
     const activeDeafTroll = new Map();
 
+    // Rollen-Fahrstuhl (Auto-Move-Rolle), der fuer ein Mitglied pausiert ist: nach /presetstop
+    // oder wenn Discord das Verschieben ablehnt. Ohne die Pause startet er sofort wieder, weil
+    // schon das Zurueckschieben in den Ausgangskanal ein neues Voice-Ereignis ausloest.
+    // Die Pause endet, wenn das Mitglied den Voice verlaesst oder die Rolle neu bekommt.
+    const pausedAutoMoves = new Set();
+
+    // Als Ziel nimmt der Fahrstuhl nur Kanaele, in denen Bonk den Kanal sehen, sich verbinden und
+    // Mitglieder verschieben darf. Private Kanaele fallen deshalb weg. Discord verlangt "Verbinden"
+    // im Zielkanal; wo genau es "Mitglieder verschieben" prueft (Start- oder Zielkanal), sagt die
+    // Doku nicht eindeutig. Mit allen drei Rechten im Ziel stimmt jede Fahrt ab der zweiten in
+    // beiden Lesarten, und was Discord trotzdem ablehnt, faengt die Schleife ueber den Fehlercode ab.
+    const ELEVATOR_CHANNEL_PERMISSIONS = [
+        PermissionsBitField.Flags.ViewChannel,
+        PermissionsBitField.Flags.Connect,
+        PermissionsBitField.Flags.MoveMembers
+    ];
+
+    // Um selbst einem Voice-Kanal beizutreten (Mirror), muss Bonk ihn sehen und sich verbinden duerfen.
+    const VOICE_JOIN_PERMISSIONS = [
+        PermissionsBitField.Flags.ViewChannel,
+        PermissionsBitField.Flags.Connect
+    ];
+
+    function getElevatorTargets(guild, botMember, currentChannelId, skip = null) {
+        if (!guild || !botMember) return [];
+        return [...guild.channels.cache.values()].filter(c =>
+            c && typeof c.isVoiceBased === "function" && c.isVoiceBased()
+            && c.id !== currentChannelId
+            && !(skip && skip.has(c.id))
+            && botMember.permissionsIn(c).has(ELEVATOR_CHANNEL_PERMISSIONS)
+        );
+    }
+
+    /** Wie viele Kanaele der Fahrstuhl fuer dieses Mitglied anfahren kann (null = unbekannt). */
+    function countElevatorTargets(member) {
+        const guild = member?.guild;
+        const botMember = guild?.members?.me;
+        if (!guild || !botMember) return null;
+        return getElevatorTargets(guild, botMember, member.voice?.channelId ?? null).length;
+    }
+
+    function pauseAutoMove(userId, guildId) {
+        pausedAutoMoves.add(getTrollKey(guildId, userId));
+    }
+
+    // Lehnt Discord eine Aktion wegen fehlender Rechte ab? (50013 Missing Permissions, 50001 Missing Access)
+    function isPermissionError(err) {
+        return err?.code === 50013 || err?.code === 50001;
+    }
+
+    // Fuer /mirror aendert Bonk nur seinen EIGENEN Spitznamen. Dafuer reicht "Spitznamen aendern";
+    // "Spitznamen verwalten" und eine hoehere Rolle als das Ziel braucht es nicht.
+    function canChangeOwnNickname(botMember) {
+        const perms = botMember?.permissions;
+        return Boolean(perms && (
+            perms.has(PermissionsBitField.Flags.ChangeNickname) ||
+            perms.has(PermissionsBitField.Flags.ManageNicknames)
+        ));
+    }
+
     function init() { /* no-op */ }
 
     function getActiveMovesInGuild(guildId) {
@@ -148,7 +208,7 @@ function createTrollManager({
             try {
                 const guild = await client.guilds.fetch(guildId);
                 const botMember = await guild.members.fetch(client.user.id);
-                if (botMember.permissions.has(PermissionsBitField.Flags.ManageNicknames)) {
+                if (canChangeOwnNickname(botMember)) {
                     await retryDiscordAPI(() => botMember.setNickname(null));
                 }
             } catch (e) { }
@@ -172,14 +232,12 @@ function createTrollManager({
         }
     }
 
+    /** Startet den Fahrstuhl. Gibt true zurueck, wenn er jetzt laeuft, sonst false. */
     async function startAutoMove(member, forced = false, durationMs = 30000) {
-        if (getGlobalStop()) return;
+        if (getGlobalStop()) return false;
 
         const trollKey = getTrollKey(member.guild.id, member.id);
-        if (activeMoves.has(trollKey)) return;
-
-        const config = getGuildConfig(member.guild.id);
-        const roleId = config.roleId;
+        if (activeMoves.has(trollKey)) return false;
 
         if (member.voice.channel) {
             initialChannels.set(trollKey, member.voice.channel.id);
@@ -188,27 +246,40 @@ function createTrollManager({
         const durationSecs = Math.round(durationMs / 1000);
         console.log(`▶️ Start AutoMove: ${member.user.tag} (Guild: ${member.guild.name}, Forced: ${forced}, Duration: ${durationSecs}s)`);
         incrementGlobalStat("totalTrolls");
-        await logToMaster({
-            title: "🚀 Elevator START",
-            description: `**User:** ${member.user.tag} (\`${member.id}\`)\n**Server:** ${member.guild.name} (\`${member.guild.id}\`)\n**Duration:** ${durationSecs}s\n**Forced:** ${forced ? "✅ Yes" : "❌ No (Role)"}`,
-            color: 0xFEE75C,
-            thumbnail: member.user.displayAvatarURL()
-        }, "TROLLS");
 
-        if (forced) {
-            activeMoveEnds.set(trollKey, Date.now() + durationMs);
-            setTimeout(() => {
-                console.log(`⏱️ ${durationSecs}s timer expired for: ${member.user.tag}`);
-                stopAutoMove(member.id, member.guild.id);
-            }, durationMs);
-        } else {
-            activeMoveEnds.delete(trollKey);
-        }
+        // Kanaele, bei denen Discord das Verschieben in diesem Lauf abgelehnt hat.
+        const blockedChannels = new Set();
+        let failedMoves = 0;
+        let busy = false;
+
+        // Beendet genau diese Fahrt. Ist sie schon gestoppt oder durch eine neue ersetzt, raeumt
+        // nur der eigene Takt auf - eine spaeter gestartete Fahrt bleibt unberuehrt.
+        const isCurrentRun = () => activeMoves.get(trollKey) === interval;
+        const stopThisRun = () => {
+            if (isCurrentRun()) stopAutoMove(member.id, member.guild.id);
+            else clearInterval(interval);
+        };
+
+        // Der Fahrstuhl kommt nicht weiter: beenden. Der Rollen-Fahrstuhl pausiert dann, sonst
+        // startet ihn schon das Zurueckschieben in den Ausgangskanal sofort wieder.
+        const giveUp = () => {
+            if (isCurrentRun() && !forced) pausedAutoMoves.add(trollKey);
+            stopThisRun();
+        };
 
         const interval = setInterval(async () => {
+            // Gehoert dieser Takt nicht mehr zur laufenden Fahrt (gestoppt oder neu gestartet),
+            // raeumt er sich selbst weg, statt als Geister-Fahrstuhl weiterzulaufen.
+            if (!isCurrentRun()) {
+                clearInterval(interval);
+                return;
+            }
+            // Ein Schritt nach dem anderen: Dauert einer laenger als 2,5 s, faellt der naechste aus.
+            if (busy) return;
+            busy = true;
             try {
                 if (getGlobalStop()) {
-                    stopAutoMove(member.id, member.guild.id);
+                    stopThisRun();
                     return;
                 }
 
@@ -216,87 +287,107 @@ function createTrollManager({
                 const freshMember = await member.guild.members.fetch(member.id).catch(() => null);
                 if (!freshMember) {
                     console.debug(`Member not found: ${member.id}`);
-                    stopAutoMove(member.id, member.guild.id);
+                    stopThisRun();
                     return;
                 }
 
                 const botMember = await member.guild.members.fetch(client.user.id).catch(() => null);
                 if (!botMember) {
                     console.error(`Bot not member of guild: ${member.guild.id}`);
-                    stopAutoMove(member.id, member.guild.id);
+                    stopThisRun();
                     return;
                 }
+
+                // Die Rolle bei jedem Schritt neu lesen: Wird sie per /setrole oder im Dashboard
+                // geaendert oder abgeschaltet, endet der Rollen-Fahrstuhl beim naechsten Schritt.
+                const roleId = forced ? null : getGuildConfig(member.guild.id).roleId;
 
                 // Safe property access
                 const memberVoiceChannel = SafeAccessor.deepGet(freshMember, 'voice.channel');
                 const rolesCache = SafeAccessor.deepGet(freshMember, 'roles.cache');
                 const hasRole = roleId ? (rolesCache ? rolesCache.has(roleId) : false) : false;
-                
+
                 if (!memberVoiceChannel || (!forced && !hasRole)) {
-                    stopAutoMove(member.id, member.guild.id);
+                    stopThisRun();
                     return;
                 }
 
-                const allVoiceChannels = freshMember.guild.channels.cache
-                    .filter(c => c && c.isVoiceBased && c.isVoiceBased() && c.id !== memberVoiceChannel.id)
-                    .map(c => c.id);
+                const targets = getElevatorTargets(freshMember.guild, botMember, memberVoiceChannel.id, blockedChannels);
+                if (targets.length === 0) {
+                    // Nur noch Kanaele uebrig, die Discord abgelehnt hat: Schluss. Gibt es einfach
+                    // keinen zweiten Kanal, wartet der Fahrstuhl, bis einer dazukommt.
+                    if (blockedChannels.size > 0) giveUp();
+                    return;
+                }
 
-                if (allVoiceChannels.length === 0) return;
+                const channel = targets[Math.floor(Math.random() * targets.length)];
 
-                const channelId = allVoiceChannels[Math.floor(Math.random() * allVoiceChannels.length)];
-                const channel = freshMember.guild.channels.cache.get(channelId);
+                // Wurde die Fahrt waehrend dieses Schritts gestoppt, nicht noch einmal verschieben.
+                if (!isCurrentRun()) return;
 
-                if (channel && channel.isVoiceBased && channel.isVoiceBased()) {
-                    const moveCheck = checkBotManageMember(
-                        botMember,
-                        freshMember,
-                        PermissionsBitField.Flags.MoveMembers,
-                        false,
-                        channel
+                try {
+                    await freshMember.voice.setChannel(channel);
+                    incrementGlobalStat("totalMoves");
+                    failedMoves = 0;
+                } catch (moveErr) {
+                    // Nur die Kernaussage protokollieren, nicht die komplette Fehlerkette - bei
+                    // fehlenden Rechten wiederholt sie sich ohnehin bei jedem Versuch identisch.
+                    rechteproblemMelden(
+                        freshMember.guild.id,
+                        "automove",
+                        `AutoMove fehlgeschlagen in ${freshMember.guild.name}: ${moveErr?.message || moveErr}`
                     );
-                    if (!moveCheck.ok) {
-                        const reasonText = buildManageMemberErrorText(moveCheck.reason, "Move Members", channel?.name);
-                        console.error(`❌ Bot cannot move member ${freshMember.user.tag} in guild ${freshMember.guild.name}: ${reasonText}`);
-                        await logToMaster(`❌ **Error**: ${reasonText} in **${freshMember.guild.name}**`);
-                        stopAutoMove(member.id, member.guild.id);
-                        return;
-                    }
+                    // Diesen Kanal auslassen und mit den uebrigen weitermachen, statt den ganzen
+                    // Fahrstuhl still zu beenden. Erst nach drei Fehlschlaegen in Folge ist Schluss.
+                    if (isPermissionError(moveErr)) blockedChannels.add(channel.id);
+                    failedMoves++;
+                    if (failedMoves >= 3) giveUp();
+                    return;
+                }
 
-                    try {
-                        await retryDiscordAPI(() => freshMember.voice.setChannel(channel));
-                        incrementGlobalStat("totalMoves");
-                    } catch (moveErr) {
-                        // Nur die Kernaussage protokollieren, nicht die komplette
-                        // Fehlerkette - bei fehlenden Rechten wiederholt sie sich
-                        // ohnehin bei jedem Versuch identisch.
-                        rechteproblemMelden(
-                            freshMember.guild.id,
-                            "automove",
-                            `AutoMove fehlgeschlagen in ${freshMember.guild.name}: ${moveErr?.message || moveErr}`
-                        );
-                        stopAutoMove(member.id, member.guild.id);
-                        return;
-                    }
-
-                    const connection = safeJoinVoice(channel);
-                    if (connection) {
-                        setTimeout(() => {
-                            try {
-                                if (getActiveMovesInGuild(member.guild.id) === 0) {
-                                    connection.destroy();
-                                }
-                            } catch (e) { }
-                        }, 2000);
-                    }
+                const connection = safeJoinVoice(channel);
+                if (connection) {
+                    setTimeout(() => {
+                        try {
+                            if (getActiveMovesInGuild(member.guild.id) === 0) {
+                                connection.destroy();
+                            }
+                        } catch (e) { }
+                    }, 2000);
                 }
 
             } catch (err) {
                 console.error("AutoMove Error:", err);
-                stopAutoMove(member.id, member.guild.id);
+                stopThisRun();
+            } finally {
+                busy = false;
             }
         }, 2500);
 
+        // Sofort eintragen, noch vor dem ersten await: Zwei Starts kurz hintereinander
+        // (Befehl und Voice-Ereignis) sehen sich so gegenseitig und starten nicht doppelt.
         activeMoves.set(trollKey, interval);
+
+        if (forced) {
+            activeMoveEnds.set(trollKey, Date.now() + durationMs);
+            setTimeout(() => {
+                // Nur die eigene Fahrt beenden, keine spaeter neu gestartete.
+                if (!isCurrentRun()) return;
+                console.log(`⏱️ ${durationSecs}s timer expired for: ${member.user.tag}`);
+                stopAutoMove(member.id, member.guild.id);
+            }, durationMs);
+        } else {
+            activeMoveEnds.delete(trollKey);
+        }
+
+        await logToMaster({
+            title: "🚀 Elevator START",
+            description: `**User:** ${member.user.tag} (\`${member.id}\`)\n**Server:** ${member.guild.name} (\`${member.guild.id}\`)\n**Duration:** ${durationSecs}s\n**Forced:** ${forced ? "✅ Yes" : "❌ No (Role)"}`,
+            color: 0xFEE75C,
+            thumbnail: member.user.displayAvatarURL()
+        }, "TROLLS");
+
+        return true;
     }
 
     async function stopAutoMove(userId, guildId) {
@@ -321,11 +412,15 @@ function createTrollManager({
                 thumbnail: member.user.displayAvatarURL()
             }, "TROLLS");
 
-            if (initialChannelId && member.voice.channel) {
+            // Nur zurueckholen, wenn die Person gerade woanders ist. Sonst waere es ein unnoetiger
+            // API-Aufruf, und nach abgelehnten Fahrten kaemen gleich drei weitere Fehlversuche dazu.
+            if (initialChannelId && member.voice.channel && member.voice.channel.id !== initialChannelId) {
                 const initialChannel = guild.channels.cache.get(initialChannelId);
                 if (initialChannel && initialChannel.isVoiceBased()) {
-                    console.log(`↩️ Moving ${member.user.tag} back to ${initialChannel.name}`);
-                    if (guild.members.me.permissions.has(PermissionsBitField.Flags.MoveMembers)) {
+                    // Zurueck geht es nur, wenn Bonk in den Ausgangskanal verschieben darf
+                    // (z. B. nicht in einen privaten Kanal, in dem der Fahrstuhl begonnen hat).
+                    if (guild.members.me.permissionsIn(initialChannel).has(ELEVATOR_CHANNEL_PERMISSIONS)) {
+                        console.log(`↩️ Moving ${member.user.tag} back to ${initialChannel.name}`);
                         await retryDiscordAPI(() => member.voice.setChannel(initialChannel));
                         await logToMaster({
                             title: "↩️ Elevator RETURN",
@@ -343,7 +438,7 @@ function createTrollManager({
             }
         } catch (err) {
             rechteproblemMelden(
-                member?.guild?.id || "unbekannt",
+                guildId,
                 "rueckkehr",
                 `Rueckkehr in den Ausgangskanal fehlgeschlagen: ${err?.message || err}`
             );
@@ -465,11 +560,13 @@ function createTrollManager({
                     const botMember = await member.guild.members.fetch(client.user.id);
 
                     if (freshMember.voice.channel) {
+                        // Ohne Rangfolgen-Pruefung: Server-Stummschalten haengt bei Discord nur am
+                        // Recht "Mitglieder stummschalten", nicht an der Position der Bot-Rolle.
                         const muteCheck = checkBotManageMember(
                             botMember,
                             freshMember,
                             PermissionsBitField.Flags.MuteMembers,
-                            true,
+                            false,
                             freshMember.voice.channel
                         );
                         if (!muteCheck.ok) {
@@ -496,6 +593,12 @@ function createTrollManager({
                         }, muteDuration);
                     }
                 } catch (err) {
+                    if (isPermissionError(err)) {
+                        // Discord lehnt ab: nicht alle 10 s erneut versuchen, sondern beenden.
+                        rechteproblemMelden(member.guild.id, "mute", `❌ Stummschalten abgelehnt in ${member.guild.name}: ${err.message}`);
+                        clearEffectEntry(activeSilentPost, trollKey);
+                        return;
+                    }
                     console.error("Silent Post Error:", err);
                 }
                 if (getLoopTimeout(activeSilentPost.get(trollKey)) !== loopTimeout) return;
@@ -532,7 +635,7 @@ function createTrollManager({
         if (activeMirror.has(trollKey) || getGlobalStop()) {
             clearEffectEntry(activeMirror, trollKey);
             try {
-                if (botMember.guild.members.me.permissions.has(PermissionsBitField.Flags.ManageNicknames)) {
+                if (canChangeOwnNickname(botMember)) {
                     await retryDiscordAPI(() => botMember.setNickname(null));
                 }
                 if (getActiveMovesInGuild(member.guild.id) === 0) {
@@ -552,15 +655,21 @@ function createTrollManager({
 
         const targetNick = member.displayName;
 
+        // Mirror zeigt sich auf zwei Arten: Bonk uebernimmt den Namen und setzt sich in den
+        // Voice-Kanal des Ziels. Geht beides nicht, waere "aktiviert" gelogen.
+        const voiceChannel = member.voice.channel;
+        const canJoinVoice = Boolean(voiceChannel && botMember.permissionsIn(voiceChannel).has(VOICE_JOIN_PERMISSIONS));
+        if (!canChangeOwnNickname(botMember) && !canJoinVoice) return false;
+
         try {
-            if (canBotManageMember(botMember, member, PermissionsBitField.Flags.ManageNicknames)) {
+            if (canChangeOwnNickname(botMember)) {
                 await retryDiscordAPI(() => botMember.setNickname(targetNick));
             }
 
-            if (member.voice.channel) {
+            if (canJoinVoice) {
                 incrementGlobalStat("totalTrolls");
                 joinVoiceChannel({
-                    channelId: member.voice.channel.id,
+                    channelId: voiceChannel.id,
                     guildId: member.guild.id,
                     adapterCreator: member.guild.voiceAdapterCreator
                 });
@@ -614,11 +723,12 @@ function createTrollManager({
                     const botMember = await member.guild.members.fetch(client.user.id);
 
                     if (freshMember.voice.channel) {
+                        // Wie beim Stummschalten: nur das Recht zaehlt, nicht die Rollen-Rangfolge.
                         const deafCheck = checkBotManageMember(
                             botMember,
                             freshMember,
                             PermissionsBitField.Flags.DeafenMembers,
-                            true,
+                            false,
                             freshMember.voice.channel
                         );
                         if (!deafCheck.ok) {
@@ -645,6 +755,11 @@ function createTrollManager({
                         }, deafDuration);
                     }
                 } catch (err) {
+                    if (isPermissionError(err)) {
+                        rechteproblemMelden(member.guild.id, "deafen", `❌ Taubschalten abgelehnt in ${member.guild.name}: ${err.message}`);
+                        clearEffectEntry(activeDeafTroll, trollKey);
+                        return;
+                    }
                     console.error("Deaf Troll Error:", err);
                 }
                 if (getLoopTimeout(activeDeafTroll.get(trollKey)) !== loopTimeout) return;
@@ -698,17 +813,24 @@ function createTrollManager({
             }, "SYSTEM");
         }
 
+        const trollKey = getTrollKey(newState.guild.id, member.id);
+        const leftVoice = Boolean(oldState.channel && !newState.channel);
+        const joinedVoice = Boolean(!oldState.channel && newState.channel);
+        // Die Pause gilt nur fuer den laufenden Voice-Besuch: Verlassen oder neu Betreten hebt
+        // sie auf, danach gilt die Rolle wieder.
+        if (leftVoice || joinedVoice) pausedAutoMoves.delete(trollKey);
+
         const config = getGuildConfig(newState.guild.id);
         if (!config.roleId) return;
 
-        const freshMember = await newState.guild.members.fetch(member.id);
-
-        if (oldState.channel && !newState.channel) {
+        if (leftVoice) {
             stopAutoMove(member.id, newState.guild.id);
             return;
         }
 
-        const trollKey = getTrollKey(newState.guild.id, member.id);
+        if (pausedAutoMoves.has(trollKey)) return;
+
+        const freshMember = await newState.guild.members.fetch(member.id);
 
         if (newState.channel && freshMember.roles.cache.has(config.roleId) && !activeMoves.has(trollKey)) {
             startAutoMove(freshMember);
@@ -719,23 +841,28 @@ function createTrollManager({
         const config = getGuildConfig(newMember.guild.id);
         if (!config.roleId) return;
 
+        const trollKey = getTrollKey(newMember.guild.id, newMember.id);
+
         if (!oldMember.roles.cache.has(config.roleId) && newMember.roles.cache.has(config.roleId)) {
             console.log(`➕ Role received: ${newMember.user.tag}`);
+            pausedAutoMoves.delete(trollKey);
             if (newMember.voice.channel) startAutoMove(newMember);
         }
 
         if (oldMember.roles.cache.has(config.roleId) && !newMember.roles.cache.has(config.roleId)) {
             console.log(`➖ Role removed: ${newMember.user.tag}`);
+            pausedAutoMoves.delete(trollKey);
             stopAutoMove(newMember.id, newMember.guild.id);
         }
     }
 
     async function handleGuildMemberRemove(member) {
         const trollKey = getTrollKey(member.guild.id, member.id);
+        pausedAutoMoves.delete(trollKey);
         if (activeMirror.has(trollKey)) {
             try {
                 const botMember = await member.guild.members.fetch(client.user.id);
-                if (botMember.permissions.has(PermissionsBitField.Flags.ManageNicknames)) {
+                if (canChangeOwnNickname(botMember)) {
                     await retryDiscordAPI(() => botMember.setNickname(null));
                 }
             } catch (e) { }
@@ -764,10 +891,11 @@ function createTrollManager({
         }, "GUILDS");
 
         const trollKey = getTrollKey(ban.guild.id, ban.user.id);
+        pausedAutoMoves.delete(trollKey);
         if (activeMirror.has(trollKey)) {
             try {
                 const botMember = await ban.guild.members.fetch(client.user.id);
-                if (botMember.permissions.has(PermissionsBitField.Flags.ManageNicknames)) {
+                if (canChangeOwnNickname(botMember)) {
                     await retryDiscordAPI(() => botMember.setNickname(null));
                 }
             } catch (e) { }
@@ -837,6 +965,13 @@ function createTrollManager({
                     activeMirror.delete(key);
                 }
             }
+            for (const key of pausedAutoMoves) {
+                const [guildId, userId] = key.split("-");
+                const guild = client.guilds.cache.get(guildId);
+                if (!guild || !guild.members.cache.has(userId)) {
+                    pausedAutoMoves.delete(key);
+                }
+            }
         }, 10 * 60 * 1000);
     }
 
@@ -845,6 +980,8 @@ function createTrollManager({
         registerEvents,
         startAutoMove,
         stopAutoMove,
+        pauseAutoMove,
+        countElevatorTargets,
         startGhostVisit,
         startSilentPost,
         startMirror,
