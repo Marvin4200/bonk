@@ -1,4 +1,4 @@
-import { saveRole } from '@/app/actions.ts';
+import { saveReveal, saveRole } from '@/app/actions.ts';
 import { requireGuild } from '@/lib/access.ts';
 import { getDict } from '@/lib/i18n.ts';
 
@@ -24,7 +24,7 @@ export default async function Settings({ params, searchParams }: { params: Promi
       <h1 className="text-2xl font-semibold tracking-tight">{d.dash.settingsTitle}</h1>
       {saved && <div className="rounded-lg border border-success/40 bg-success/10 px-4 py-2 text-sm">✅ {d.dash.saved}</div>}
       {error && <div className="rounded-lg border border-danger/40 bg-danger/10 px-4 py-2 text-sm">⚠️ {error === 'same' ? d.dash.sameRole : d.dash.saveFailed}</div>}
-      <div className="grid gap-4 xl:grid-cols-3">
+      <div className="grid gap-4 lg:grid-cols-2">
         {(Object.keys(current) as (keyof typeof current)[]).map((key) => (
           <form key={key} action={saveRole} className="card flex flex-col gap-3 p-5">
             <input type="hidden" name="guildId" value={id} />
@@ -42,6 +42,18 @@ export default async function Settings({ params, searchParams }: { params: Promi
             <button className="btn btn-primary self-start">{d.dash.save}</button>
           </form>
         ))}
+        <form action={saveReveal} className="card flex flex-col gap-3 p-5">
+          <input type="hidden" name="guildId" value={id} />
+          <div>
+            <h2 className="font-semibold">{d.dash.reveal[0]}</h2>
+            <p className="mt-1 text-sm text-muted">{d.dash.reveal[1]}</p>
+          </div>
+          <select name="enabled" defaultValue={guild.config.trollReveal === false ? 'off' : 'on'} className="input mt-auto" aria-label={d.dash.reveal[0]}>
+            <option value="on">{d.dash.on}</option>
+            <option value="off">{d.dash.off}</option>
+          </select>
+          <button className="btn btn-primary self-start">{d.dash.save}</button>
+        </form>
       </div>
     </div>
   );

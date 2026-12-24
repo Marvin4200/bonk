@@ -6,6 +6,7 @@
 const { EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle } = require("discord.js");
 const PRICING = require("./pricing");
 const { makeL } = require("./i18n");
+const { isRevealEnabled } = require("./trollReveal");
 
 // /help oeffnet die Troll-Seite: Bonk braucht keine Einrichtung mehr, also zuerst der Spass.
 const PAGES = ["trolls", "shields", "setup", "other"];
@@ -38,6 +39,10 @@ function buildHelpEmbeds(lang, { config = {}, dashboardUrl, supportUrl } = {}) {
                         "Only this role can use troll commands\nRun without a role: everyone again\n*(admin-only)*"),
                 },
                 {
+                    name: L("🔨 /reveal an/aus", "🔨 /reveal on/off"),
+                    value: L("Nach einem Troll schreibt Bonk in den Kanal, was passiert ist\n*(nur Admins)*", "After a troll, Bonk posts what happened in the channel\n*(admin-only)*"),
+                },
+                {
                     name: "✅ /setup",
                     value: L("Prüft, ob Bonk alle Rechte hat", "Checks that Bonk has all permissions"),
                 },
@@ -47,7 +52,9 @@ function buildHelpEmbeds(lang, { config = {}, dashboardUrl, supportUrl } = {}) {
                 },
                 {
                     name: L("📋 Aktuell", "📋 Current"),
-                    value: trollRoleLine + autoMoveLine,
+                    value: trollRoleLine + autoMoveLine + (isRevealEnabled(config)
+                        ? L("\n**Auflösung nach dem Troll:** an", "\n**Reveal after a troll:** on")
+                        : L("\n**Auflösung nach dem Troll:** aus", "\n**Reveal after a troll:** off")),
                 }
             ),
         trolls: new EmbedBuilder()

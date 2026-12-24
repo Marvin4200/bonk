@@ -10,6 +10,7 @@ const { langOf, makeL } = require("../utils/i18n");
 const { runNews, maybeTip } = require("../utils/newsFollow");
 const { buildHelpEmbeds, buildHelpButtons } = require("../utils/helpPages");
 const { localizeCommands } = require("../utils/commandLocalizations");
+const { isRevealEnabled } = require("../utils/trollReveal");
 
 function dashboardBaseUrl() {
     const raw = String(process.env.DASHBOARD_PUBLIC_URL || process.env.DASHBOARD_URL || "https://txxle.de/bonk").trim();
@@ -113,6 +114,15 @@ const commands = [
             option.setName("role")
                 .setDescription("The role (leave empty = everyone)")
                 .setRequired(false)
+        ),
+    new SlashCommandBuilder()
+        .setName("reveal")
+        .setDescription("🔨 Public message when a troll ends - turn it on or off (admin-only)")
+        .setDefaultMemberPermissions(PermissionsBitField.Flags.Administrator)
+        .addBooleanOption(option =>
+            option.setName("enabled")
+                .setDescription("On or off")
+                .setRequired(true)
         ),
     new SlashCommandBuilder()
         .setName("news")
@@ -681,6 +691,7 @@ async function handleInteraction(interaction, dependencies) {
         isUserImmune,
         cleanupUserOperations,
         stopAllMirrors,
+        openReveal,
         activeMoves,
         activeMoveEnds,
         initialChannels,
@@ -867,6 +878,8 @@ async function handleInteraction(interaction, dependencies) {
         };
 
         const getTimedTrollDurationLabel = () => dur(PRICING.tierFor(isPremiumUser, isProUser).trollDurationMs);
+        // Vor jedem Troll-Start: ab hier zaehlt Bonk mit und loest am Ende oeffentlich auf.
+        const watchForReveal = (member) => openReveal?.({ member, channelId: interaction.channelId, lang });
         const trollFooter = L("Viel Spaß beim Chaos! 😈", "Enjoy the chaos! 😈");
         const configFooter = L("Nur für Admins", "Admin-only action");
         const unknownError = L("Unbekannter Fehler", "Unknown error");
@@ -1103,6 +1116,28 @@ async function handleInteraction(interaction, dependencies) {
             return runNews(interaction, L);
         }
 
+        if (interaction.commandName === "reveal") {
+            if (!isServerAdmin()) {
+                return safeReply(interaction, {
+                    embeds: [buildAdminOnlyEmbed(L("Nur **Server-Admins** dürfen die Auflösung ein- oder ausschalten!", "Only **server administrators** can turn the reveal on or off!"))],
+                    flags: [MessageFlags.Ephemeral]
+                });
+            }
+
+            const enabled = interaction.options.getBoolean("enabled") !== false;
+            setGuildConfig(interaction.guild.id, { trollReveal: enabled });
+            const revealEmbed = new EmbedBuilder()
+                .setColor(enabled ? COLORS.SUCCESS : COLORS.WARNING)
+                .setTitle(enabled ? L("🔨 Auflösung ist an", "🔨 Reveal is on") : L("🔨 Auflösung ist aus", "🔨 Reveal is off"))
+                .setDescription(enabled
+                    ? L("Nach einem Troll schreibt Bonk in den Kanal des Befehls, was passiert ist. Wer ihn gestartet hat, steht nicht dabei.\nAusschalten: `/reveal enabled:False`",
+                        "After a troll, Bonk posts what happened in the channel the command was used in. It doesn't say who started it.\nTurn off: `/reveal enabled:False`")
+                    : L("Bonk schreibt nach einem Troll nichts mehr in den Kanal.\nWieder einschalten: `/reveal enabled:True`",
+                        "Bonk no longer posts anything after a troll.\nTurn it back on: `/reveal enabled:True`"))
+                .setFooter({ text: configFooter });
+            return safeReply(interaction, { embeds: [revealEmbed], flags: [MessageFlags.Ephemeral] });
+        }
+
         if (interaction.commandName === "settrollrole") {
             if (!isServerAdmin()) {
                 return safeReply(interaction, {
@@ -1276,6 +1311,7 @@ async function handleInteraction(interaction, dependencies) {
                         const comesBack = canElevatorReturn ? canElevatorReturn(targetMember) : null;
 
                         incrementStat("elevator");
+                        watchForReveal(targetMember);
                         startAutoMove(targetMember, true, durationMs);
                         if (comesBack === false) {
                             results.push(L(`✅ ${targetUser.username} (wird danach nicht zurückgebracht)`, `✅ ${targetUser.username} (won't be moved back afterwards)`));
@@ -1353,6 +1389,7 @@ async function handleInteraction(interaction, dependencies) {
                 L(`Geist für **${freshMember.user.username}** wird gerufen …`, `Summoning ghost for **${freshMember.user.username}**...`));
 
             try {
+                watchForReveal(freshMember);
                 const started = await startGhostVisit(freshMember, durationMs);
                 if (!started) throw new Error(L("Ghost konnte nicht gestartet werden.", "Ghost could not be started."));
                 const ghostDesc = require("../utils/userPrefs").getCustomTrollMessage(interaction.user.id)
@@ -1417,6 +1454,7 @@ async function handleInteraction(interaction, dependencies) {
                 L(`**${freshMember.user.username}** wird stummgeschaltet …`, `Silencing **${freshMember.user.username}**...`));
 
             try {
+                watchForReveal(freshMember);
                 const started = await startSilentPost(freshMember, durationMs);
                 if (!started) throw new Error(L("Stille Post konnte nicht gestartet werden.", "Silent Post could not be started."));
                 const silentDesc = require("../utils/userPrefs").getCustomTrollMessage(interaction.user.id)
@@ -1476,6 +1514,7 @@ async function handleInteraction(interaction, dependencies) {
                 L(`**${freshMember.user.username}** wird kopiert …`, `Copying **${freshMember.user.username}**'s identity...`));
 
             try {
+                watchForReveal(freshMember);
                 const started = await startMirror(freshMember, durationMs);
                 if (!started) throw new Error(L(
                     "Bonk kann hier nichts spiegeln: Für den Namen fehlt das Recht **Spitznamen ändern**, und in den Voice-Kanal der Person kommt Bonk nicht (sie ist in keinem, oder Bonk darf dort nicht beitreten).",
@@ -1542,6 +1581,7 @@ async function handleInteraction(interaction, dependencies) {
                 L(`**${freshMember.user.username}** wird taub geschaltet …`, `Deafening **${freshMember.user.username}**...`));
 
             try {
+                watchForReveal(freshMember);
                 const started = await startDeafTroll(freshMember, durationMs);
                 if (!started) throw new Error(L("Tote Leitung konnte nicht gestartet werden.", "Deafen could not be started."));
                 const deafDesc = require("../utils/userPrefs").getCustomTrollMessage(interaction.user.id)
@@ -1608,6 +1648,7 @@ async function handleInteraction(interaction, dependencies) {
                 const noReturnNote = L("↳ wird danach nicht zurückgebracht: Bonk darf nicht in den Startkanal verschieben",
                     "↳ won't be moved back afterwards: Bonk can't move people into the starting channel");
 
+                watchForReveal(freshMember);
                 if (presetType === "full") {
                     // Await + catch each effect individually (like the "random" branch below) so a
                     // rejected promise doesn't become an unhandled rejection, and so the reported
@@ -2146,6 +2187,9 @@ async function handleInteraction(interaction, dependencies) {
                 config.roleId
                     ? L(`✅ Auto-Move-Rolle: <@&${config.roleId}> (ausschalten: \`/setrole\` ohne Rolle)`, `✅ Auto-move role: <@&${config.roleId}> (turn off: \`/setrole\` without a role)`)
                     : L("⚪ Auto-Move-Rolle: aus (optional, `/setrole`)", "⚪ Auto-move role: off (optional, `/setrole`)"),
+                isRevealEnabled(config)
+                    ? L("✅ Auflösung nach dem Troll: an (ausschalten: `/reveal`)", "✅ Reveal after a troll: on (turn off: `/reveal`)")
+                    : L("⚪ Auflösung nach dem Troll: aus (`/reveal`)", "⚪ Reveal after a troll: off (`/reveal`)"),
             ];
 
             const overallOk = missingPerms.length === 0;

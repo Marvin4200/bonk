@@ -2,6 +2,7 @@ const { PermissionsBitField } = require("discord.js");
 const { joinVoiceChannel, getVoiceConnection } = require("@discordjs/voice");
 const { errorMessageBuilder } = require("../utils/index");
 const SafeAccessor = require("../utils/safeAccessor");
+const { createTrollReveal } = require("../utils/trollReveal");
 
 // ── Drosselung fuer Rechteprobleme ────────────────────────────────────────────
 // Fehlt dem Bot in einem Server das noetige Recht (meist steht seine Rolle zu
@@ -48,6 +49,17 @@ function createTrollManager({
     // schon das Zurueckschieben in den Ausgangskanal ein neues Voice-Ereignis ausloest.
     // Die Pause endet, wenn das Mitglied den Voice verlaesst oder die Rolle neu bekommt.
     const pausedAutoMoves = new Set();
+
+    // Zaehlt mit, was per Befehl gestartete Trolls anrichten, und loest am Ende oeffentlich auf.
+    // activeMoveEnds statt activeMoves: Der Rollen-Fahrstuhl hat keinen Ablauf und zaehlt nicht.
+    const reveal = createTrollReveal({
+        client,
+        getGuildConfig,
+        getTrollKey,
+        getGlobalStop,
+        isActive: (key) => activeMoveEnds.has(key) || activeGhosts.has(key) || activeSilentPost.has(key)
+            || activeMirror.has(key) || activeDeafTroll.has(key)
+    });
 
     // Als Ziel nimmt der Fahrstuhl nur Kanaele, in denen Bonk den Kanal sehen, sich verbinden und
     // Mitglieder verschieben darf. Private Kanaele fallen deshalb weg. Discord verlangt "Verbinden"
@@ -349,6 +361,7 @@ function createTrollManager({
                 try {
                     await freshMember.voice.setChannel(channel);
                     incrementGlobalStat("totalMoves");
+                    if (forced) reveal.count(trollKey, "moves");
                     failedMoves = 0;
                 } catch (moveErr) {
                     // Nur die Kernaussage protokollieren, nicht die komplette Fehlerkette - bei
@@ -520,6 +533,7 @@ function createTrollManager({
                         console.log(`👻 Ghost visit to ${freshMember.user.tag} (Guild: ${member.guild.name})`);
                         incrementGlobalStat("totalTrolls");
                         const connection = safeJoinVoice(freshMember.voice.channel);
+                        if (connection) reveal.count(trollKey, "visits");
 
                         setTimeout(() => {
                             if (connection && getActiveMovesInGuild(member.guild.id) === 0) {
@@ -611,6 +625,7 @@ function createTrollManager({
                         console.log(`🔇 Silent Post to ${freshMember.user.tag} (Guild: ${member.guild.name})`);
                         incrementGlobalStat("totalTrolls");
                         await retryDiscordAPI(() => freshMember.voice.setMute(true, "Silent Post Troll"));
+                        reveal.count(trollKey, "mutes");
 
                         const muteDuration = (Math.floor(Math.random() * 2) + 1) * 1000;
                         setTimeout(async () => {
@@ -701,6 +716,7 @@ function createTrollManager({
                     adapterCreator: member.guild.voiceAdapterCreator
                 });
             }
+            reveal.count(trollKey, "mirrors");
         } catch (e) {
             console.error("Mirror Error:", e);
         }
@@ -773,6 +789,7 @@ function createTrollManager({
                         console.log(`📞 Dead Line to ${freshMember.user.tag} (Guild: ${member.guild.name})`);
                         incrementGlobalStat("totalTrolls");
                         await retryDiscordAPI(() => freshMember.voice.setDeaf(true, "Dead Line Troll"));
+                        reveal.count(trollKey, "deafs");
 
                         const deafDuration = (Math.floor(Math.random() * 3) + 1) * 1000;
                         setTimeout(async () => {
@@ -886,6 +903,7 @@ function createTrollManager({
     async function handleGuildMemberRemove(member) {
         const trollKey = getTrollKey(member.guild.id, member.id);
         pausedAutoMoves.delete(trollKey);
+        reveal.drop(trollKey);
         if (activeMirror.has(trollKey)) {
             try {
                 const botMember = await member.guild.members.fetch(client.user.id);
@@ -919,6 +937,7 @@ function createTrollManager({
 
         const trollKey = getTrollKey(ban.guild.id, ban.user.id);
         pausedAutoMoves.delete(trollKey);
+        reveal.drop(trollKey);
         if (activeMirror.has(trollKey)) {
             try {
                 const botMember = await ban.guild.members.fetch(client.user.id);
@@ -1016,6 +1035,7 @@ function createTrollManager({
         startMirror,
         startDeafTroll,
         stopAllMirrors,
+        openReveal: reveal.open,
         activeMoves,
         activeMoveEnds,
         initialChannels,

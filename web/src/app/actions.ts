@@ -2,7 +2,7 @@
 
 import { cookies, headers } from 'next/headers';
 import { redirect } from 'next/navigation';
-import { setGuildConfig } from '@/lib/api.ts';
+import { setGuildConfig, setTrollReveal } from '@/lib/api.ts';
 import { BASE, env } from '@/lib/env.ts';
 import { LANG_COOKIE } from '@/lib/i18n.ts';
 import { getSession } from '@/lib/session.ts';
@@ -23,6 +23,17 @@ export async function setLanguage(form: FormData): Promise<void> {
     /* kein gueltiger Referer: Startseite */
   }
   redirect(target || '/');
+}
+
+/** Aufloesung nach dem Troll an- oder ausschalten. */
+export async function saveReveal(form: FormData): Promise<void> {
+  const session = await getSession();
+  if (!session) redirect('/auth/login');
+  const guildId = String(form.get('guildId') ?? '');
+  const enabled = String(form.get('enabled') ?? '');
+  if (!/^\d{15,25}$/.test(guildId) || (enabled !== 'on' && enabled !== 'off')) redirect(`/servers/${guildId}/settings?error=1`);
+  const res = await setTrollReveal(guildId, session.user.id, enabled === 'on');
+  redirect(`/servers/${guildId}/settings?${res.ok ? 'saved=1' : 'error=1'}`);
 }
 
 const ROLE_KEYS = new Set(['trollRoleId', 'roleId', 'adminRoleId']);

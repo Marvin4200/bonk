@@ -27,7 +27,7 @@ export interface GuildDetails {
   memberCount: number;
   channels: { voice: number; text: number; total: number };
   roles: Role[];
-  config: { trollRoleId?: string | null; trollRoleName?: string | null; adminRoleId?: string | null; autoMoveRoleId?: string | null };
+  config: { trollRoleId?: string | null; trollRoleName?: string | null; adminRoleId?: string | null; autoMoveRoleId?: string | null; trollReveal?: boolean };
   permissions: Record<string, boolean | number>;
   activeTrolls: { total: number; details: Record<string, unknown[]> };
   analytics: { topCommands: { name?: string; command?: string; count?: number; uses?: number }[]; totals: { commands: number; users: number; errors: number } };
@@ -43,3 +43,5 @@ export const getVoiceSummary = (id: string, userId: string, days = 30) =>
 export const getUserStats = (userId: string) => call<UserStats>(`/user/${encodeURIComponent(userId)}`, {}, userId);
 export const setGuildConfig = (id: string, userId: string, key: string, roleId: string) =>
   call<{ success?: boolean; message?: string }>(`/guilds/${encodeURIComponent(id)}/config`, { method: 'POST', body: JSON.stringify({ key, roleId }) }, userId);
+export const setTrollReveal = (id: string, userId: string, enabled: boolean) =>
+  call<{ success?: boolean }>(`/guilds/${encodeURIComponent(id)}/config`, { method: 'POST', body: JSON.stringify({ key: 'trollReveal', enabled }) }, userId);

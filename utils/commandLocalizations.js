@@ -33,6 +33,10 @@ const L10N = {
         d: ["🔐 Limit troll commands to one role – without a role everyone can troll (admins)", "🔐 Troll-Befehle auf eine Rolle beschränken – ohne Rolle dürfen alle (Admins)"],
         o: { role: ["The role (leave empty = everyone)", "Die Rolle (leer lassen = alle)"] },
     },
+    reveal: {
+        d: ["🔨 Public message when a troll ends: on or off (admins)", "🔨 Öffentliche Auflösung nach einem Troll: an oder aus (Admins)"],
+        o: { enabled: ["On or off", "An oder aus"] },
+    },
     news: {
         d: ["📰 Get Bonk news in a channel of your server", "📰 Bonk-Neuigkeiten in einem Kanal deines Servers"],
         o: { channel: ["Channel for the news (default: a new #bonk-news)", "Kanal für die News (Standard: neuer #bonk-news)"] },

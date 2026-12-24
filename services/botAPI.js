@@ -2782,6 +2782,16 @@ class BotAPIServer {
                 if (!access.allowed) return res.status(403).json(APIResponse.forbidden('No access to configure this guild'));
 
                 const { key, roleId } = req.body;
+
+                // Aufloesung nach dem Troll an/aus (wie /reveal): ein Schalter, keine Rolle.
+                if (key === 'trollReveal') {
+                    if (typeof req.body.enabled !== 'boolean') {
+                        return res.status(400).json(APIResponse.badRequest('enabled must be true or false'));
+                    }
+                    require('../utils/config').setGuildConfig(guild.id, { trollReveal: req.body.enabled });
+                    return res.json(APIResponse.success({ guildId: guild.id, key, enabled: req.body.enabled }, 'Guild config updated', 'GUILD_CONFIG_UPDATED'));
+                }
+
                 const allowedKeys = {
                     trollRoleId: 'trollRoleId',
                     adminRoleId: 'adminRoleId',
@@ -6433,7 +6443,7 @@ class BotAPIServer {
                     preset: '🎭 Troll', presetstop: '🎭 Troll',
                     shield: '🛡️ Shield', claim: '🛡️ Shield', checkshield: '🛡️ Shield',
                     addshield: '⚙️ Admin', removeshield: '⚙️ Admin',
-                    setrole: '⚙️ Admin', settrollrole: '⚙️ Admin',
+                    setrole: '⚙️ Admin', settrollrole: '⚙️ Admin', reveal: '⚙️ Admin',
                     globalstop: '⚙️ Admin', reloadcache: '⚙️ Admin', synccommands: '⚙️ Admin', dbstatus: '⚙️ Admin',
                     help: '📊 Info', status: '📊 Info', dashboard: '📊 Info', invite: '📊 Info',
                     notifysettings: '💎 Premium',
@@ -8511,6 +8521,7 @@ class BotAPIServer {
                 adminRoleId: config.adminRoleId ?? null,
                 adminRoleName: adminRole?.name ?? null,
                 autoMoveRoleId: config.autoMoveRoleId ?? config.roleId ?? null,
+                trollReveal: require('../utils/trollReveal').isRevealEnabled(config),
                 modules: buildModuleConfig(config),
                 dashboardAccess: normalizeDashboardAccessConfig(config),
             },
