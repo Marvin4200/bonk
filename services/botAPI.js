@@ -6460,7 +6460,7 @@ class BotAPIServer {
                     addshield: '⚙️ Admin', removeshield: '⚙️ Admin',
                     setrole: '⚙️ Admin', settrollrole: '⚙️ Admin', reveal: '⚙️ Admin',
                     globalstop: '⚙️ Admin', reloadcache: '⚙️ Admin', synccommands: '⚙️ Admin', dbstatus: '⚙️ Admin',
-                    help: '📊 Info', status: '📊 Info', dashboard: '📊 Info', invite: '📊 Info',
+                    help: '📊 Info', status: '📊 Info', top: '📊 Info', dashboard: '📊 Info', invite: '📊 Info',
                     notifysettings: '💎 Premium',
                 };
 

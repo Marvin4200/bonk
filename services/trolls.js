@@ -34,7 +34,8 @@ function createTrollManager({
     checkBotManageMember,
     canBotManageMember,
     cleanupUserOperations,
-    getGlobalStop = () => false
+    getGlobalStop = () => false,
+    recordBonks = () => {}
 }) {
     const activeMoves = new Map();
     const activeMoveEnds = new Map();
@@ -57,6 +58,7 @@ function createTrollManager({
         getGuildConfig,
         getTrollKey,
         getGlobalStop,
+        onFinished: recordBonks,
         isActive: (key) => activeMoveEnds.has(key) || activeGhosts.has(key) || activeSilentPost.has(key)
             || activeMirror.has(key) || activeDeafTroll.has(key)
     });

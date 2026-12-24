@@ -41,7 +41,7 @@ function buildHelpEmbeds(lang, { config = {}, dashboardUrl, supportUrl } = {}) {
                 },
                 {
                     name: L("🔨 /reveal an/aus", "🔨 /reveal on/off"),
-                    value: L("Nach einem Troll schreibt Bonk in den Kanal, was passiert ist\n*(nur Admins)*", "After a troll, Bonk posts what happened in the channel\n*(admin-only)*"),
+                    value: L("Nach einem Troll schreibt Bonk in den Kanal, was passiert ist, und montags die Rangliste der letzten Woche\n*(nur Admins)*", "After a troll, Bonk posts what happened in the channel, plus last week's leaderboard on Mondays\n*(admin-only)*"),
                 },
                 {
                     name: "✅ /setup",
@@ -72,6 +72,7 @@ function buildHelpEmbeds(lang, { config = {}, dashboardUrl, supportUrl } = {}) {
                 { name: "📞 /deafen @user", value: L(`Zufällige Taub-Schübe für ${dur(tier.trollDurationMs)}`, `Random deafen bursts for ${dur(tier.trollDurationMs)}`) },
                 { name: "💥 /preset full @user", value: L("Alle Trolls auf einmal!", "Activate ALL trolls at once!") },
                 { name: "🎲 /preset random @user", value: L("2–3 zufällige Trolls", "Activate 2–3 random trolls") },
+                { name: "🏆 /top", value: L("Wer wurde diese Woche am meisten gebonkt?", "Who got bonked the most this week?") },
                 { name: "🛑 /presetstop @user", value: L("Stoppt sofort alle Trolls", "Stop ALL trolls immediately") },
                 { name: "✍️ /settrollmessage", value: L("Eigene Nachricht beim Troll-Start", "Custom message shown when you start a troll") },
                 { name: "🎨 /trollcolor", value: L("Eigene Farbe für deine Troll-Embeds", "Custom colour for your troll embeds") }

@@ -45,6 +45,21 @@ async function initDb({ host, port, user, password, database }) {
         )
     `);
 
+    // Wochen-Rangliste (utils/weeklyBonks.js). bonks = wie oft die Person gebonkt wurde, nie von wem.
+    await pool.query(`
+        CREATE TABLE IF NOT EXISTS weekly_bonks (
+            guild_id VARCHAR(32) NOT NULL,
+            week_start CHAR(10) NOT NULL,
+            user_id VARCHAR(32) NOT NULL,
+            bonks INT NOT NULL DEFAULT 0,
+            channel_id VARCHAR(32) NOT NULL,
+            lang CHAR(2) NOT NULL DEFAULT 'en',
+            updated_at BIGINT NOT NULL,
+            PRIMARY KEY (guild_id, week_start, user_id),
+            INDEX idx_weekly_bonks_week (week_start)
+        )
+    `);
+
     await pool.query(`
         CREATE TABLE IF NOT EXISTS voice_channel_sessions (
             id BIGINT AUTO_INCREMENT PRIMARY KEY,

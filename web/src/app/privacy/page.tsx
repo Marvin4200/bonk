@@ -10,7 +10,7 @@ export default async function Privacy() {
   const support = <a href={env.supportUrl} target="_blank" rel="noopener">{env.supportUrl.replace(/^https?:\/\//, '')}</a>;
   if (lang === 'en') {
     return (
-      <LegalPage title="Privacy policy" updated={`${d.legal.updated}: 28 November 2026`} note={d.legal.authoritative}>
+      <LegalPage title="Privacy policy" updated={`${d.legal.updated}: 24 December 2026`} note={d.legal.authoritative}>
         <p>This page describes which data the Bonk bot and its dashboard at txxle.de/bonk process.</p>
         <h2>1. What data is processed</h2>
         <h3>Identifiers</h3>
@@ -23,6 +23,7 @@ export default async function Privacy() {
           <li><strong>Voice channel usage</strong> – join, leave and switch times plus duration. <strong>No audio</strong> is recorded or stored.</li>
           <li><strong>Command usage</strong> – which command was used when and whether it worked</li>
           <li><strong>Shields and troll statistics</strong> – inventory, expiry times and counters</li>
+          <li><strong>Weekly leaderboard</strong> – how often you were trolled on a server, shown there with your display name. It does not record by whom.</li>
         </ul>
         <h3>Settings you choose</h3>
         <ul>
@@ -45,6 +46,7 @@ export default async function Privacy() {
         <ul>
           <li><strong>Server configuration</strong> stays as long as the bot is on the server</li>
           <li><strong>Statistics and shields</strong> stay until they are deleted</li>
+          <li><strong>Weekly leaderboard</strong> – around six weeks</li>
           <li><strong>Dashboard logins</strong> expire after seven days at the latest</li>
         </ul>
         <h2>5. Your rights</h2>
@@ -59,7 +61,7 @@ export default async function Privacy() {
     );
   }
   return (
-    <LegalPage title="Datenschutz" updated={`${d.legal.updated}: 28. November 2026`}>
+    <LegalPage title="Datenschutz" updated={`${d.legal.updated}: 24. Dezember 2026`}>
       <p>Diese Seite beschreibt, welche Daten der Bot Bonk und das dazugehörige Dashboard unter txxle.de/bonk verarbeiten.</p>
       <h2>1. Welche Daten verarbeitet werden</h2>
       <h3>Kennungen</h3>
@@ -72,6 +74,7 @@ export default async function Privacy() {
         <li><strong>Sprachkanal-Nutzung</strong> – Beitritts-, Verlassens- und Wechselzeitpunkte sowie die Dauer. Es wird <strong>kein Audio</strong> mitgeschnitten oder gespeichert.</li>
         <li><strong>Befehlsnutzung</strong> – welcher Befehl wann verwendet wurde und ob er funktioniert hat</li>
         <li><strong>Shields und Troll-Statistiken</strong> – Bestand, Ablaufzeitpunkte und Zähler</li>
+        <li><strong>Wochen-Rangliste</strong> – wie oft du auf einem Server getrollt wurdest, dort mit deinem Anzeigenamen sichtbar. Von wem, wird dafür nicht gespeichert.</li>
       </ul>
       <h3>Selbst gesetzte Einstellungen</h3>
       <ul>
@@ -94,6 +97,7 @@ export default async function Privacy() {
       <ul>
         <li><strong>Server-Konfiguration</strong> bleibt, solange der Bot auf dem Server ist</li>
         <li><strong>Statistiken und Shields</strong> bleiben, bis sie gelöscht werden</li>
+        <li><strong>Wochen-Rangliste</strong> – rund sechs Wochen</li>
         <li><strong>Dashboard-Logins</strong> laufen spätestens nach sieben Tagen ab</li>
       </ul>
       <h2>5. Deine Rechte</h2>

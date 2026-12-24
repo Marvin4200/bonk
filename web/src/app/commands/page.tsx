@@ -7,7 +7,7 @@ const GROUPS: { id: 'trolls' | 'shields' | 'setup' | 'info'; items: [string, str
   { id: 'trolls', items: [['elevator', '@user'], ['ghost', '@user'], ['mute', '@user'], ['deafen', '@user'], ['mirror', '@user'], ['preset', 'full|random @user'], ['presetstop', '@user'], ['settrollmessage', '[text]'], ['trollcolor', '[#hex]']] },
   { id: 'shields', items: [['claim', ''], ['shield', ''], ['checkshield', '']] },
   { id: 'setup', items: [['settrollrole', '[@role]'], ['setrole', '[@role]'], ['reveal', 'on|off'], ['setup', '']] },
-  { id: 'info', items: [['help', ''], ['status', '[@user]'], ['notifysettings', '[on/off]'], ['dashboard', ''], ['invite', ''], ['serverinfo', '']] },
+  { id: 'info', items: [['help', ''], ['top', ''], ['status', '[@user]'], ['notifysettings', '[on/off]'], ['dashboard', ''], ['invite', ''], ['serverinfo', '']] },
 ];
 
 export default async function Commands() {

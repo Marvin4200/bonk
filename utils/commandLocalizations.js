@@ -67,6 +67,7 @@ const L10N = {
         d: ["📬 Get a DM when you're being trolled (on/off)", "📬 DM, wenn du getrollt wirst (an/aus)"],
         o: { enabled: ["Enable or disable DM notifications", "DM-Benachrichtigungen an oder aus"] },
     },
+    top: { d: ["🏆 Who got bonked the most this week?", "🏆 Wer wurde diese Woche am meisten gebonkt?"] },
     invite: { d: ["📨 Get the invite link for Bonk", "📨 Einladungslink für Bonk"] },
     dashboard: { d: ["🌐 Links to the Bonk dashboard", "🌐 Links zum Bonk-Dashboard"] },
     setup: { d: ["✅ Check the setup and missing permissions", "✅ Prüft die Einrichtung und fehlende Rechte"] },

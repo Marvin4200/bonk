@@ -12,6 +12,7 @@ const { buildHelpEmbeds, buildHelpButtons } = require("../utils/helpPages");
 const { localizeCommands } = require("../utils/commandLocalizations");
 const { isRevealEnabled } = require("../utils/trollReveal");
 const { VOTE_URL, VOTE_SHIELDS } = require("../utils/topggVotes");
+const weeklyBonks = require("../utils/weeklyBonks");
 
 function dashboardBaseUrl() {
     const raw = String(process.env.DASHBOARD_PUBLIC_URL || process.env.DASHBOARD_URL || "https://txxle.de/bonk").trim();
@@ -242,6 +243,9 @@ const commands = [
                 .setDescription("Enable or disable DM notifications")
                 .setRequired(false)
         ),
+    new SlashCommandBuilder()
+        .setName("top")
+        .setDescription("🏆 Who got bonked the most this week?"),
     new SlashCommandBuilder()
         .setName("invite")
         .setDescription("📨 Get the invite link to add Bonk to your server"),
@@ -949,7 +953,7 @@ async function handleInteraction(interaction, dependencies) {
             console.error("Webhook trigger failed:", err);
         });
 
-        if (globalStop && !["help", "dashboard", "ticket", "globalstop", "claim", "shield", "checkshield", "status", "addshield", "removeshield", "reloadcache", "synccommands", "dbstatus"].includes(interaction.commandName)) {
+        if (globalStop && !["help", "dashboard", "ticket", "globalstop", "claim", "shield", "checkshield", "status", "top", "addshield", "removeshield", "reloadcache", "synccommands", "dbstatus"].includes(interaction.commandName)) {
             const globalStopEmbed = new (require("discord.js").EmbedBuilder)()
                 .setColor(0xED4245)
                 .setTitle("🛑 Global Stop")
@@ -1131,10 +1135,10 @@ async function handleInteraction(interaction, dependencies) {
                 .setColor(enabled ? COLORS.SUCCESS : COLORS.WARNING)
                 .setTitle(enabled ? L("🔨 Auflösung ist an", "🔨 Reveal is on") : L("🔨 Auflösung ist aus", "🔨 Reveal is off"))
                 .setDescription(enabled
-                    ? L("Nach einem Troll schreibt Bonk in den Kanal des Befehls, was passiert ist. Wer ihn gestartet hat, steht nicht dabei.\nAusschalten: `/reveal enabled:False`",
-                        "After a troll, Bonk posts what happened in the channel the command was used in. It doesn't say who started it.\nTurn off: `/reveal enabled:False`")
-                    : L("Bonk schreibt nach einem Troll nichts mehr in den Kanal.\nWieder einschalten: `/reveal enabled:True`",
-                        "Bonk no longer posts anything after a troll.\nTurn it back on: `/reveal enabled:True`"))
+                    ? L("Nach einem Troll schreibt Bonk in den Kanal des Befehls, was passiert ist. Wer ihn gestartet hat, steht nicht dabei. Montags kommt dazu die Rangliste der letzten Woche.\nAusschalten: `/reveal enabled:False`",
+                        "After a troll, Bonk posts what happened in the channel the command was used in. It doesn't say who started it. On Mondays there's also last week's leaderboard.\nTurn off: `/reveal enabled:False`")
+                    : L("Bonk schreibt nach einem Troll nichts mehr in den Kanal, auch keine Wochen-Rangliste.\nWieder einschalten: `/reveal enabled:True`",
+                        "Bonk no longer posts anything after a troll, and no weekly leaderboard either.\nTurn it back on: `/reveal enabled:True`"))
                 .setFooter({ text: configFooter });
             return safeReply(interaction, { embeds: [revealEmbed], flags: [MessageFlags.Ephemeral] });
         }
@@ -3204,6 +3208,23 @@ async function handleInteraction(interaction, dependencies) {
                 await target.voice.disconnect("Bonk temp voice kick").catch(() => null);
                 return safeReply(interaction, { content: `✅ **${target.user.username}** wurde aus dem Channel geworfen.`, flags: [MessageFlags.Ephemeral] });
             }
+        }
+
+        if (interaction.commandName === "top") {
+            // Mit /reveal aus soll Bonk nichts oeffentlich zeigen: dann sieht es nur, wer fragt.
+            const quiet = !isRevealEnabled(getGuildConfig(interaction.guildId));
+            const thisWeek = weeklyBonks.weekStart();
+            // Montags ist die neue Woche noch leer: dann die Vorwoche zeigen.
+            for (const [week, lastWeek] of [[thisWeek, false], [weeklyBonks.weekStart(Date.now(), -1), true]]) {
+                const rows = await weeklyBonks.withNames(interaction.guild, await weeklyBonks.top(interaction.guildId, week), 10);
+                if (!rows.length) continue;
+                const message = weeklyBonks.buildTopMessage(rows, { lang, clientId: client.user.id, lastWeek });
+                return safeReply(interaction, { ...message, ...(quiet ? { flags: [MessageFlags.Ephemeral] } : {}) });
+            }
+            return safeReply(interaction, {
+                content: L("🏆 In letzter Zeit wurde hier niemand gebonkt. Fang an: `/elevator @person`", "🏆 Nobody got bonked here lately. Get started: `/elevator @person`"),
+                flags: [MessageFlags.Ephemeral],
+            });
         }
 
         if (interaction.commandName === "invite") {

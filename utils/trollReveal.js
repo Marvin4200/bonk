@@ -51,7 +51,7 @@ function buildRevealMessage(lines, lang, clientId, { embeds = true } = {}) {
     const L = makeL(lang);
     const title = L("🔨 Gebonkt!", "🔨 Bonked!");
     const text = lines.join("\n");
-    const footer = L("Selbst trollen: /help · Schutz: /claim und /shield", "Troll someone yourself: /help · Protection: /claim and /shield");
+    const footer = L("Selbst trollen: /help · Rangliste: /top · Schutz: /claim und /shield", "Troll someone yourself: /help · Leaderboard: /top · Protection: /claim and /shield");
     const components = [new ActionRowBuilder().addComponents(
         new ButtonBuilder().setLabel(L("Bonk holen", "Get Bonk")).setStyle(ButtonStyle.Link).setURL(inviteUrl(clientId))
     )];
@@ -63,9 +63,10 @@ function buildRevealMessage(lines, lang, clientId, { embeds = true } = {}) {
 
 /**
  * @param {(key: string) => boolean} isActive  Laeuft bei dieser Person noch ein per Befehl gestarteter Troll?
+ * @param {(session: object) => void} onFinished  Bekommt jede beendete Zaehlung (Wochen-Rangliste), auch wenn /reveal aus ist.
  */
-function createTrollReveal({ client, getGuildConfig, getTrollKey, isActive, getGlobalStop = () => false }) {
-    const sessions = new Map(); // trollKey -> { guildId, channelId, name, lang, counts, quiet }
+function createTrollReveal({ client, getGuildConfig, getTrollKey, isActive, getGlobalStop = () => false, onFinished = () => {} }) {
+    const sessions = new Map(); // trollKey -> { guildId, userId, channelId, name, lang, counts, quiet }
     let timer = null;
 
     /** Vor dem Start eines Trolls per Befehl aufrufen. Laeuft schon eine Zaehlung, geht sie weiter. */
@@ -76,7 +77,7 @@ function createTrollReveal({ client, getGuildConfig, getTrollKey, isActive, getG
             running.quiet = 0;
             return;
         }
-        sessions.set(key, { guildId: member.guild.id, channelId, name: member.displayName, lang, counts: {}, quiet: -START_GRACE_TICKS });
+        sessions.set(key, { guildId: member.guild.id, userId: member.id, channelId, name: member.displayName, lang, counts: {}, quiet: -START_GRACE_TICKS });
         if (!timer) timer = setInterval(tick, TICK_MS);
     }
 
@@ -102,6 +103,7 @@ function createTrollReveal({ client, getGuildConfig, getTrollKey, isActive, getG
             const othersEnding = [...sessions.values()].some(s => s.channelId === session.channelId && s.quiet > 0 && s.quiet < QUIET_TICKS);
             if (othersEnding && session.quiet < MAX_QUIET_TICKS) continue;
             sessions.delete(key);
+            onFinished(session);
             const groupKey = `${session.channelId}:${session.lang}`;
             groups.set(groupKey, [...(groups.get(groupKey) || []), session]);
         }

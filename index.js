@@ -64,6 +64,7 @@ const { MIGRATED_TO_ESELMODERATOR, migrationRedirectMessage } = require("./utils
 const { commands, handleInteraction, DEV_COMMAND_NAMES } = require("./commands/index");
 const { createLogger } = require("./services/logger");
 const { createTrollManager } = require("./services/trolls");
+const weeklyBonks = require("./utils/weeklyBonks");
 const { createBackupManager } = require("./services/backup");
 // Load BotAPIServer BEFORE other initializations to set up log interception
 const BotAPIServer = require("./services/botAPI");
@@ -1187,7 +1188,8 @@ const trollManager = createTrollManager({
     checkBotManageMember,
     canBotManageMember,
     cleanupUserOperations,
-    getGlobalStop: () => globalState.stop
+    getGlobalStop: () => globalState.stop,
+    recordBonks: weeklyBonks.add
 });
 
 trollManager.registerEvents();
@@ -1409,6 +1411,13 @@ client.once(Events.ClientReady, async () => {
             }
         }
     }
+
+    // Wochen-Rangliste: montags die meistgebonkten Leute der Vorwoche (utils/weeklyBonks.js).
+    const weeklyTopInterval = setInterval(() => {
+        weeklyBonks.postWeekly({ client, getGuildConfig, setGuildConfig, getGlobalStop: () => globalState.stop })
+            .catch(err => console.warn(`⚠️ Wochen-Rangliste fehlgeschlagen: ${err.message}`));
+    }, 60 * 60 * 1000);
+    activeIntervals.push(weeklyTopInterval);
 
     const weeklyRecapInterval = setInterval(runWeeklyRecap, 60 * 60 * 1000); // stuendlich pruefen
     activeIntervals.push(weeklyRecapInterval);
