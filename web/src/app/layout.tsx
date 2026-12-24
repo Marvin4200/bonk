@@ -14,6 +14,12 @@ export const metadata: Metadata = {
   title: { default: 'Bonk – Discord fun bot', template: '%s · Bonk' },
   description: 'Bonk is a free Discord bot for voice trolls like Elevator and Ghost, with shields and a web dashboard.',
   icons: { icon: withBase('/favicon.svg') },
+  // Bild beim Teilen des Links (Quelle: branding/preview.html).
+  openGraph: {
+    type: 'website', siteName: 'Bonk',
+    images: [{ url: withBase('/bonk-preview.jpg'), width: 1200, height: 675, alt: 'Bonk – chaos for your voice chat' }],
+  },
+  twitter: { card: 'summary_large_image' },
 };
 
 export default async function RootLayout({ children }: { children: ReactNode }) {

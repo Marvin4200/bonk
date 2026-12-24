@@ -10,7 +10,7 @@ Der alte Name bleibt absichtlich intern: Repo `Marvin4200/bonk` (früher `Fahrst
 | --- | --- |
 | `index.js`, `commands/index.js`, `services/`, `utils/` | Bot (discord.js v14, CommonJS) mit interner API (`services/botAPI.js`, Port 3002) |
 | `web/` | Dashboard: Next.js 16, Tailwind 4, gleicher Aufbau wie Plexa, `basePath` `/bonk` |
-| `branding/` | Avatar (PNG, SVG) |
+| `branding/` | Avatar, Discord-Banner und Vorschaubild; Quellen sind `banner.html` und `preview.html`, mit Chrome (headless) als PNG gerendert |
 | `docker-compose.yml` | eigener Stack: `fahrstuhl-docker` (Bot) und `dashboard` |
 
 ## Konventionen
