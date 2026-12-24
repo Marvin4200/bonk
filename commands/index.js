@@ -671,6 +671,8 @@ async function handleInteraction(interaction, dependencies) {
         stopAutoMove,
         pauseAutoMove,
         countElevatorTargets,
+        canElevatorReturn,
+        countVoiceAccess,
         startGhostVisit,
         startSilentPost,
         startMirror,
@@ -1243,6 +1245,7 @@ async function handleInteraction(interaction, dependencies) {
                     // Process all targets
                     let results = [];
                     let startedCount = 0;
+                    let noReturnCount = 0;
                     for (const targetUser of targetUsers) {
                         const targetMember = await interaction.guild.members.fetch(targetUser.id).catch(() => null);
                         if (!targetMember || !targetMember.voice.channel) {
@@ -1268,9 +1271,18 @@ async function handleInteraction(interaction, dependencies) {
                             continue;
                         }
 
+                        // Vor dem Start festhalten: Darf Bonk am Ende in den jetzigen Kanal zurueckschieben?
+                        // In private Kanaele oft nicht - dann bleibt die Person im letzten Kanal stehen, und das steht in der Antwort.
+                        const comesBack = canElevatorReturn ? canElevatorReturn(targetMember) : null;
+
                         incrementStat("elevator");
                         startAutoMove(targetMember, true, durationMs);
-                        results.push(`✅ ${targetUser.username}`);
+                        if (comesBack === false) {
+                            results.push(L(`✅ ${targetUser.username} (wird danach nicht zurückgebracht)`, `✅ ${targetUser.username} (won't be moved back afterwards)`));
+                            noReturnCount++;
+                        } else {
+                            results.push(`✅ ${targetUser.username}`);
+                        }
                         startedCount++;
                     }
 
@@ -1290,6 +1302,15 @@ async function handleInteraction(interaction, dependencies) {
                         .setThumbnail(user1.displayAvatarURL())
                         .setFooter({ text: trollFooter })
                         .setTimestamp();
+
+                    if (noReturnCount > 0) {
+                        startEmbed.addFields({
+                            name: L("Hinweis", "Note"),
+                            value: L("Bonk darf nicht in den Kanal verschieben, in dem die Fahrt startet (zum Beispiel ein privater Kanal). Nach dem Fahrstuhl bleibt man deshalb im letzten Kanal stehen und muss selbst zurückgehen.",
+                                "Bonk isn't allowed to move people into the channel the ride starts in (a private channel, for example). After the elevator they stay in the last channel and have to walk back themselves."),
+                            inline: false
+                        });
+                    }
 
                     await update({ embeds: [startEmbed] });
                 } catch (e) {
@@ -1579,6 +1600,13 @@ async function handleInteraction(interaction, dependencies) {
                 const presetTrollKey = getTrollKey(interaction.guild.id, freshMember.id);
                 // Ohne zweiten Kanal, in den Bonk verschieben darf, kann der Fahrstuhl nichts tun.
                 const noElevatorTarget = Boolean(countElevatorTargets) && countElevatorTargets(freshMember) === 0;
+                // Startet der Fahrstuhl in einem Kanal, in den Bonk nicht verschieben darf (z. B. privat),
+                // bleibt die Person am Ende im letzten Kanal stehen. Das steht dann bei den Effekten.
+                const elevatorWasActive = activeMoves.has(presetTrollKey);
+                const elevatorComesBack = canElevatorReturn ? canElevatorReturn(freshMember) : null;
+                const elevatorStaysOut = () => !elevatorWasActive && elevatorComesBack === false && activeMoves.has(presetTrollKey);
+                const noReturnNote = L("↳ wird danach nicht zurückgebracht: Bonk darf nicht in den Startkanal verschieben",
+                    "↳ won't be moved back afterwards: Bonk can't move people into the starting channel");
 
                 if (presetType === "full") {
                     // Await + catch each effect individually (like the "random" branch below) so a
@@ -1601,6 +1629,7 @@ async function handleInteraction(interaction, dependencies) {
                         fullResults.push(L(`${EMOJIS.ERROR} 🚀 Elevator (kein Zielkanal)`, `${EMOJIS.ERROR} 🚀 Elevator (no target channel)`));
                     } else {
                         await runFullTroll('🚀 Elevator', activeMoves.has(presetTrollKey), () => startAutoMove(freshMember, true));
+                        if (elevatorStaysOut()) fullResults.push(noReturnNote);
                     }
                     await runFullTroll('👻 Ghost', activeGhosts.has(presetTrollKey), () => startGhostVisit(freshMember, timedDurationMs));
                     await runFullTroll(silentName, activeSilentPost.has(presetTrollKey), () => startSilentPost(freshMember, timedDurationMs));
@@ -1648,6 +1677,7 @@ async function handleInteraction(interaction, dependencies) {
                         try {
                             await troll.func();
                             results.push(`${EMOJIS.SUCCESS} ${troll.name}`);
+                            if (troll.name === "🚀 Elevator" && elevatorStaysOut()) results.push(noReturnNote);
                         } catch (trollErr) {
                             console.error(`Preset random troll error (${troll.name}):`, trollErr);
                             results.push(`❌ ${troll.name}`);
@@ -2092,6 +2122,21 @@ async function handleInteraction(interaction, dependencies) {
                 .filter(([, flag]) => !(perms?.has(flag) ?? false))
                 .map(([label]) => `⚠️ ${label}`);
 
+            // Die Rechte oben gelten serverweit. In einzelne Kanaele (z. B. private) darf Bonk trotzdem
+            // oft nicht verschieben: Der Fahrstuhl laesst sie aus und bringt niemanden dorthin zurueck.
+            const voiceAccess = countVoiceAccess ? countVoiceAccess(interaction.guild) : null;
+            const mayMoveServerWide = [PermissionsBitField.Flags.ViewChannel, PermissionsBitField.Flags.Connect, PermissionsBitField.Flags.MoveMembers]
+                .every(flag => perms?.has(flag) ?? false);
+            let voiceAccessLine = null;
+            if (voiceAccess && voiceAccess.total > 0 && mayMoveServerWide) {
+                const blocked = voiceAccess.total - voiceAccess.usable;
+                voiceAccessLine = blocked === 0
+                    ? L(`✅ Bonk darf in alle Voice-Kanäle verschieben (${voiceAccess.total}).`,
+                        `✅ Bonk may move people into every voice channel (${voiceAccess.total}).`)
+                    : L(`ℹ️ In **${blocked} von ${voiceAccess.total}** Voice-Kanälen darf Bonk nicht verschieben (zum Beispiel private Kanäle). Der Fahrstuhl lässt sie aus. Wer von dort aus auf die Fahrt geschickt wird, wird danach nicht zurückgebracht.\nSoll sich das ändern, braucht Bonk dort *Kanäle sehen*, *Verbinden* und *Mitglieder verschieben*. Dann fährt der Fahrstuhl aber auch andere dort hinein.`,
+                        `ℹ️ Bonk can't move people into **${blocked} of ${voiceAccess.total}** voice channels (private channels, for example). The elevator skips them. Anyone sent on a ride from there isn't moved back afterwards.\nTo change that, Bonk needs *View Channels*, *Connect* and *Move Members* there. The elevator will then carry other people in as well, though.`);
+            }
+
             // Beide Rollen sind freiwillig: Ohne Troll-Rolle duerfen alle trollen.
             const trollRoleSet = Boolean(config.trollRoleId && interaction.guild.roles.cache.has(config.trollRoleId));
             const setupItems = [
@@ -2120,6 +2165,7 @@ async function handleInteraction(interaction, dependencies) {
                             : L("✅ Alles OK", "✅ All good"),
                         inline: false,
                     },
+                    ...(voiceAccessLine ? [{ name: L("Voice-Kanäle", "Voice channels"), value: voiceAccessLine, inline: false }] : []),
                     {
                         name: "Dashboard",
                         value: [

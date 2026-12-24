@@ -90,6 +90,46 @@ function cleanupOldFiles(dir, suffix, maxFiles) {
     }
 }
 
+// Eine ueberfaellige Sicherung laeuft kurz nach dem Start, nicht mittendrin im Hochfahren.
+const OVERDUE_BACKUP_DELAY_MS = 60 * 1000;
+
+// Zeitpunkt (ms) der neuesten brauchbaren Sicherung im Ordner, 0 wenn es keine gibt.
+function newestBackupTime(dir, suffix, verify) {
+    try {
+        const files = fs.readdirSync(dir)
+            .filter((file) => file.endsWith(suffix))
+            .map((file) => {
+                const filePath = path.join(dir, file);
+                return { path: filePath, mtime: fs.statSync(filePath).mtimeMs };
+            })
+            .sort((a, b) => b.mtime - a.mtime);
+        for (const entry of files) {
+            if (verify(entry.path).ok) return entry.mtime;
+        }
+    } catch {
+        // Ordner fehlt oder ist nicht lesbar: wie "noch keine Sicherung" behandeln.
+    }
+    return 0;
+}
+
+// Wartezeit bis zur naechsten Sicherung. Massgeblich ist das Alter der letzten Sicherung, nicht
+// der Bot-Start: Sonst verschiebt jeder Neustart (also jeder Deploy) die Sicherung um einen
+// ganzen Takt, und bei taeglichen Deploys gaebe es gar keine mehr.
+function delayUntilNextBackup(lastBackupMs, intervalMs, now, minDelayMs = OVERDUE_BACKUP_DELAY_MS) {
+    if (!lastBackupMs) return minDelayMs;
+    const remaining = lastBackupMs + intervalMs - now;
+    // Nie laenger als ein Takt warten, auch wenn die Datei (verstellte Uhr) aus der Zukunft stammt.
+    return Math.max(minDelayMs, Math.min(remaining, intervalMs));
+}
+
+// Fehlertext fuers Log: einzeilig, gekuerzt und ohne ein Passwort aus einer zitierten Befehlszeile.
+function shortErrorLine(text) {
+    return String(text || "")
+        .split("\n").map((line) => line.trim()).filter(Boolean).join(" | ")
+        .replace(/--password=\S+/g, "--password=***")
+        .slice(0, 300);
+}
+
 function spawnForResult(cmd, args, options = {}) {
     return new Promise((resolve) => {
         const proc = spawn(cmd, args, { windowsHide: true, ...options });
@@ -138,6 +178,7 @@ function createBackupManager({ logToMaster }) {
 
     let timer = null;
     let filesTimer = null;
+    let nextBackupAt = 0;
 
     let lastBackupAt = 0;
     let lastBackupFile = null;
@@ -287,6 +328,7 @@ function createBackupManager({ logToMaster }) {
             if (!verification.ok) {
                 lastBackupError = verification.message;
                 try { if (fs.existsSync(filepath)) fs.unlinkSync(filepath); } catch {}
+                console.error(`⚠️ Datenbank-Sicherung ungueltig: ${verification.message}`);
                 if (logToMaster) {
                     logToMaster({
                         title: "⚠️ Backup ungueltig",
@@ -301,6 +343,7 @@ function createBackupManager({ logToMaster }) {
             lastBackupAt = lastVerificationAt;
             lastBackupFile = filepath;
             cleanupOldFiles(backupDir, ".sql", maxFiles);
+            console.log(`🗄️ Datenbank-Sicherung erstellt: ${filename} (${Math.round(lastBackupSize / 1024)} KB)`);
 
             if (fullBackupOnMysqlRun) {
                 try {
@@ -325,6 +368,7 @@ function createBackupManager({ logToMaster }) {
             lastVerificationError = lastBackupError;
             lastBackupSize = 0;
             try { if (fs.existsSync(filepath)) fs.unlinkSync(filepath); } catch {}
+            console.error(`⚠️ Datenbank-Sicherung fehlgeschlagen: ${shortErrorLine(lastBackupError)}`);
             if (logToMaster) {
                 logToMaster({
                     title: "⚠️ Backup fehlgeschlagen",
@@ -340,34 +384,74 @@ function createBackupManager({ logToMaster }) {
     function start() {
         if (!enabled || timer) return;
         const intervalMs = Math.max(1, intervalHours) * 60 * 60 * 1000;
-        timer = setInterval(() => {
-            runBackup().catch((err) => {
+        const filesIntervalMs = Math.max(1, filesIntervalHours) * 60 * 60 * 1000;
+
+        // Die Dateisicherung laeuft mit jeder Datenbank-Sicherung mit. Bei gleichem Takt braucht sie
+        // keinen eigenen Timer; der wuerde nur ein zweites Archiv pro Tag erzeugen.
+        const filesRideAlong = filesEnabled && fullBackupOnMysqlRun && filesIntervalMs === intervalMs;
+
+        const runScheduledBackup = async () => {
+            const startedAt = Date.now();
+            nextBackupAt = startedAt + intervalMs;
+            try {
+                await runBackup();
+            } catch (err) {
                 lastBackupError = err?.message || String(err);
                 running = false;
-            });
-        }, intervalMs);
-        if (runOnStart) runBackup().catch(() => {});
+                console.error(`⚠️ Datenbank-Sicherung fehlgeschlagen: ${shortErrorLine(lastBackupError)}`);
+            }
+            // Faellt die Datenbank-Sicherung aus, gibt es die Dateien trotzdem: Nachholen, wenn die
+            // Dateisicherung in diesem Lauf noch gar nicht dran war.
+            if (filesRideAlong && lastFilesVerificationAt < startedAt) {
+                try {
+                    await runFilesBackup();
+                } catch (err) {
+                    lastFilesBackupError = err?.message || String(err);
+                    filesRunning = false;
+                }
+            }
+        };
 
-        if (filesEnabled && !filesTimer) {
-            const filesIntervalMs = Math.max(1, filesIntervalHours) * 60 * 60 * 1000;
-            filesTimer = setInterval(() => {
+        // Die erste Sicherung richtet sich nach dem Alter der letzten Datei, danach gilt der Takt.
+        const lastBackupMs = newestBackupTime(backupDir, ".sql", (file) => verifyMysqlDumpFile(file, minBackupBytes));
+        const firstDelayMs = runOnStart ? intervalMs : delayUntilNextBackup(lastBackupMs, intervalMs, Date.now());
+        nextBackupAt = Date.now() + firstDelayMs;
+        timer = setTimeout(() => {
+            timer = setInterval(runScheduledBackup, intervalMs);
+            runScheduledBackup();
+        }, firstDelayMs);
+        if (runOnStart) runScheduledBackup();
+
+        console.log(`🗄️ Datenbank-Sicherung: letzte ${lastBackupMs ? new Date(lastBackupMs).toISOString() : "keine"}, naechste ${runOnStart ? "jetzt" : `in ${Math.round(firstDelayMs / 60000)} min`}`);
+
+        if (filesEnabled && !filesRideAlong && !filesTimer) {
+            const runScheduledFilesBackup = () => {
                 runFilesBackup().catch((err) => {
                     lastFilesBackupError = err?.message || String(err);
                     filesRunning = false;
                 });
-            }, filesIntervalMs);
+            };
+            const lastFilesMs = newestBackupTime(filesBackupDir, ".tar.gz", (file) => verifyTarGzFile(file, filesMinBytes));
+            filesTimer = setTimeout(() => {
+                filesTimer = setInterval(runScheduledFilesBackup, filesIntervalMs);
+                runScheduledFilesBackup();
+            }, delayUntilNextBackup(lastFilesMs, filesIntervalMs, Date.now()));
         }
     }
 
     function stop() {
+        // Jeder Takt ist erst ein Timeout (bis zur ersten Sicherung) und danach ein Intervall.
         if (timer) {
+            clearTimeout(timer);
             clearInterval(timer);
             timer = null;
         }
         if (filesTimer) {
+            clearTimeout(filesTimer);
             clearInterval(filesTimer);
             filesTimer = null;
         }
+        nextBackupAt = 0;
     }
 
     function getStatus() {
@@ -377,6 +461,7 @@ function createBackupManager({ logToMaster }) {
             backupDir,
             intervalHours,
             maxFiles,
+            nextBackupAt: nextBackupAt || null,
             lastBackupAt,
             lastBackupFile,
             lastBackupError,
@@ -515,6 +600,8 @@ function createBackupManager({ logToMaster }) {
 }
 
 module.exports = {
-    createBackupManager
+    createBackupManager,
+    newestBackupTime,
+    delayUntilNextBackup
 };
 

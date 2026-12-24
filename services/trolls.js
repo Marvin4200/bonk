@@ -84,6 +84,27 @@ function createTrollManager({
         return getElevatorTargets(guild, botMember, member.voice?.channelId ?? null).length;
     }
 
+    /**
+     * Holt Bonk das Mitglied nach dem Fahrstuhl in seinen jetzigen Kanal zurueck?
+     * false = nein, weil Bonk dorthin nicht verschieben darf (z. B. privater Kanal). null = unbekannt.
+     */
+    function canElevatorReturn(member) {
+        const botMember = member?.guild?.members?.me;
+        const channel = member?.voice?.channel;
+        if (!botMember || !channel) return null;
+        return botMember.permissionsIn(channel).has(ELEVATOR_CHANNEL_PERMISSIONS);
+    }
+
+    /** Wie viele Voice-Kanaele es gibt und in wie viele Bonk verschieben darf (null = unbekannt). */
+    function countVoiceAccess(guild) {
+        const botMember = guild?.members?.me;
+        if (!guild || !botMember) return null;
+        const voiceChannels = [...guild.channels.cache.values()]
+            .filter(c => c && typeof c.isVoiceBased === "function" && c.isVoiceBased());
+        const usable = voiceChannels.filter(c => botMember.permissionsIn(c).has(ELEVATOR_CHANNEL_PERMISSIONS)).length;
+        return { total: voiceChannels.length, usable };
+    }
+
     function pauseAutoMove(userId, guildId) {
         pausedAutoMoves.add(getTrollKey(guildId, userId));
     }
@@ -416,24 +437,30 @@ function createTrollManager({
             // API-Aufruf, und nach abgelehnten Fahrten kaemen gleich drei weitere Fehlversuche dazu.
             if (initialChannelId && member.voice.channel && member.voice.channel.id !== initialChannelId) {
                 const initialChannel = guild.channels.cache.get(initialChannelId);
-                if (initialChannel && initialChannel.isVoiceBased()) {
-                    // Zurueck geht es nur, wenn Bonk in den Ausgangskanal verschieben darf
-                    // (z. B. nicht in einen privaten Kanal, in dem der Fahrstuhl begonnen hat).
-                    if (guild.members.me.permissionsIn(initialChannel).has(ELEVATOR_CHANNEL_PERMISSIONS)) {
-                        console.log(`↩️ Moving ${member.user.tag} back to ${initialChannel.name}`);
-                        await retryDiscordAPI(() => member.voice.setChannel(initialChannel));
-                        await logToMaster({
-                            title: "↩️ Elevator RETURN",
-                            description: `**User:** ${member.user.tag}\n**Channel:** \`${initialChannel.name}\`\n**Server:** ${guild.name}`,
-                            color: 0x5865F2
-                        }, "TROLLS");
+                const initialIsVoice = Boolean(initialChannel && initialChannel.isVoiceBased());
+                // Zurueck geht es nur, wenn Bonk in den Ausgangskanal verschieben darf
+                // (z. B. nicht in einen privaten Kanal, in dem der Fahrstuhl begonnen hat).
+                if (initialIsVoice && guild.members.me.permissionsIn(initialChannel).has(ELEVATOR_CHANNEL_PERMISSIONS)) {
+                    console.log(`↩️ Moving ${member.user.tag} back to ${initialChannel.name}`);
+                    await retryDiscordAPI(() => member.voice.setChannel(initialChannel));
+                    await logToMaster({
+                        title: "↩️ Elevator RETURN",
+                        description: `**User:** ${member.user.tag}\n**Channel:** \`${initialChannel.name}\`\n**Server:** ${guild.name}`,
+                        color: 0x5865F2
+                    }, "TROLLS");
 
-                        joinVoiceChannel({
-                            channelId: initialChannel.id,
-                            guildId: guild.id,
-                            adapterCreator: guild.voiceAdapterCreator
-                        });
-                    }
+                    joinVoiceChannel({
+                        channelId: initialChannel.id,
+                        guildId: guild.id,
+                        adapterCreator: guild.voiceAdapterCreator
+                    });
+                } else {
+                    // Die Person bleibt stehen, wo die Fahrt geendet hat. Das gehoert ins Log, sonst
+                    // sieht es beim Nachsehen so aus, als waere sie schon im Ausgangskanal gewesen.
+                    const reason = initialIsVoice
+                        ? "Bonk darf nicht in den Ausgangskanal verschieben"
+                        : "den Ausgangskanal gibt es nicht mehr";
+                    console.log(`↩️ Kein Zurueckholen fuer ${member.user.tag}: ${reason} (Guild: ${guild.name})`);
                 }
             }
         } catch (err) {
@@ -982,6 +1009,8 @@ function createTrollManager({
         stopAutoMove,
         pauseAutoMove,
         countElevatorTargets,
+        canElevatorReturn,
+        countVoiceAccess,
         startGhostVisit,
         startSilentPost,
         startMirror,
