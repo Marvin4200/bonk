@@ -3161,7 +3161,7 @@ async function handleInteraction(interaction, dependencies) {
 
         if (interaction.commandName === "invite") {
             const { EmbedBuilder, MessageFlags } = require("discord.js");
-            const inviteUrl = "https://discord.com/oauth2/authorize?client_id=1487187616674611321&permissions=1654096264208&scope=bot+applications.commands";
+            const inviteUrl = require("../utils/invite").inviteUrl(interaction.client?.user?.id || "1487187616674611321");
             const topggUrl = "https://top.gg/bot/1487187616674611321";
             const inviteEmbed = new EmbedBuilder()
                 .setColor(0x667eea)

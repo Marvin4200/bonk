@@ -6,22 +6,17 @@
  * bekommt der Admin einen Einladungslink, der es nachreicht.
  */
 const { ChannelType, EmbedBuilder, MessageFlags, PermissionsBitField, Routes } = require("discord.js");
+const { inviteUrl } = require("./invite");
 
 const NEWS_SOURCE_CHANNEL = "1576022502155747330"; // #bonk-news auf Txxle Lab
 const NEWS_CHANNEL_NAME = "bonk-news";
 const SUPPORT_INVITE = process.env.SUPPORT_INVITE_URL || "https://discord.gg/FmsQuagxGF";
-const BASE_PERMISSIONS = 1654096264208n;
-const MANAGE_WEBHOOKS = 1n << 29n;
 
 const F = PermissionsBitField.Flags;
 
 function reinviteUrl(client) {
-    const q = new URLSearchParams({
-        client_id: client.application?.id || client.user.id,
-        permissions: (BASE_PERMISSIONS | MANAGE_WEBHOOKS).toString(),
-        scope: "bot applications.commands",
-    });
-    return `https://discord.com/oauth2/authorize?${q.toString()}`;
+    // Kanaele verwalten nur, damit /news ohne Kanal-Angabe #bonk-news selbst anlegen kann.
+    return inviteUrl(client.application?.id || client.user.id, F.ManageChannels | F.ManageWebhooks);
 }
 
 function embed(color, title, description) {

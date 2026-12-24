@@ -17,7 +17,7 @@ export const env = {
   secureCookies: (process.env.PUBLIC_URL ?? process.env.DASHBOARD_PUBLIC_URL ?? 'https://').startsWith('https://'),
 };
 
-export const BOT_PERMISSIONS = '1654096264208';
+export const BOT_PERMISSIONS = '97537024';
 
 export const inviteUrl = (guildId?: string): string => {
   const q = new URLSearchParams({ client_id: env.clientId, permissions: BOT_PERMISSIONS, scope: 'bot applications.commands' });
