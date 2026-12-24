@@ -519,8 +519,12 @@ function createTrollManager({
         const expiresAt = Date.now() + durationMs;
         let stopTimeout = null;
 
-        const scheduleNext = () => {
-            const delay = Math.floor(Math.random() * 25000) + 20000;
+        // Der erste Besuch kommt nach 3 bis 8 s, sonst wirkt /ghost wie kaputt ("aktiviert", aber
+        // nichts passiert). Alle weiteren bleiben mit 20 bis 45 s Abstand unberechenbar.
+        const scheduleNext = (first = false) => {
+            const delay = first
+                ? Math.floor(Math.random() * 5000) + 3000
+                : Math.floor(Math.random() * 25000) + 20000;
 
             const loopTimeout = setTimeout(async () => {
                 try {
@@ -563,7 +567,7 @@ function createTrollManager({
             }, "TROLLS");
         }, durationMs);
 
-        scheduleNext();
+        scheduleNext(true);
         await logToMaster({
             title: "👻 Ghost START",
             description: `**User:** ${member.user.tag}\n**Server:** ${member.guild.name}\n**Duration:** ${Math.round(durationMs / 60000)} min`,
