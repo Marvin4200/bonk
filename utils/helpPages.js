@@ -7,6 +7,7 @@ const { EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle } = require("
 const PRICING = require("./pricing");
 const { makeL } = require("./i18n");
 const { isRevealEnabled } = require("./trollReveal");
+const { VOTE_URL, VOTE_SHIELDS } = require("./topggVotes");
 
 // /help oeffnet die Troll-Seite: Bonk braucht keine Einrichtung mehr, also zuerst der Spass.
 const PAGES = ["trolls", "shields", "setup", "other"];
@@ -87,6 +88,7 @@ function buildHelpEmbeds(lang, { config = {}, dashboardUrl, supportUrl } = {}) {
                         `A free shield every ${dur(tier.shieldClaimCooldownMs)}\n+${tier.monthlyBonusShields} bonus shields per month\n💎 Support server boosters: +10 bonus shields per month`
                     ),
                 },
+                { name: L("⭐ Voten", "⭐ Vote"), value: L(`${VOTE_SHIELDS} Shields für jeden [Vote bei top.gg](${VOTE_URL})`, `${VOTE_SHIELDS} shields for every [vote on top.gg](${VOTE_URL})`) },
                 { name: "🛡️ /shield", value: L(`Schützt dich ${dur(tier.shieldDurationMs)} lang`, `Protects you for ${dur(tier.shieldDurationMs)}`) },
                 { name: "📊 /checkshield", value: L("Zeigt deinen Shield-Status und Vorrat", "Check your shield status & inventory") },
                 {

@@ -11,6 +11,7 @@ const { runNews, maybeTip } = require("../utils/newsFollow");
 const { buildHelpEmbeds, buildHelpButtons } = require("../utils/helpPages");
 const { localizeCommands } = require("../utils/commandLocalizations");
 const { isRevealEnabled } = require("../utils/trollReveal");
+const { VOTE_URL, VOTE_SHIELDS } = require("../utils/topggVotes");
 
 function dashboardBaseUrl() {
     const raw = String(process.env.DASHBOARD_PUBLIC_URL || process.env.DASHBOARD_URL || "https://txxle.de/bonk").trim();
@@ -1870,6 +1871,8 @@ async function handleInteraction(interaction, dependencies) {
             return safeReply(interaction, { embeds: [globalEmbed], flags: [require("discord.js").MessageFlags.Ephemeral] });
         }
 
+        const voteHint = L(`⭐ [Vote bei top.gg](${VOTE_URL}) und bekomme **${VOTE_SHIELDS} Shields**.`, `⭐ [Vote on top.gg](${VOTE_URL}) and get **${VOTE_SHIELDS} shields**.`);
+
         if (interaction.commandName === "claim") {
             const stats = getUserStats(interaction.user.id);
             const now = Date.now();
@@ -1896,8 +1899,8 @@ async function handleInteraction(interaction, dependencies) {
                 const waitEmbed = new (require("discord.js").EmbedBuilder)()
                     .setColor(0xED4245)
                     .setTitle(L("⏱️ Noch nicht!", "⏱️ Wait!"))
-                    .setDescription(L(`Du hast dein kostenloses Shield schon abgeholt.\nKomm in **${hours} Std. ${mins} Min.** wieder!`,
-                        `You have already claimed your free shield.\nCome back in **${hours}h ${mins}m**!`));
+                    .setDescription(L(`Du hast dein kostenloses Shield schon abgeholt.\nKomm in **${hours} Std. ${mins} Min.** wieder!\n\n${voteHint}`,
+                        `You have already claimed your free shield.\nCome back in **${hours}h ${mins}m**!\n\n${voteHint}`));
 
                 return safeReply(interaction, { embeds: [waitEmbed], flags: [require("discord.js").MessageFlags.Ephemeral] });
             }
@@ -1949,8 +1952,8 @@ async function handleInteraction(interaction, dependencies) {
             const claimEmbed = new (require("discord.js").EmbedBuilder)()
                 .setColor(0x57F287)
                 .setTitle(L("✅ Shield(s) erhalten!", "✅ Shield(s) received!"))
-                .setDescription(L(`Du hast **${amount} Shield(s)** bekommen.\nDu hast jetzt insgesamt: **${stats.shieldsOwned + amount}**`,
-                    `You have received **${amount} shield(s)**.\nYou now have a total of: **${stats.shieldsOwned + amount}**`))
+                .setDescription(L(`Du hast **${amount} Shield(s)** bekommen.\nDu hast jetzt insgesamt: **${stats.shieldsOwned + amount}**\n\n${voteHint}`,
+                    `You have received **${amount} shield(s)**.\nYou now have a total of: **${stats.shieldsOwned + amount}**\n\n${voteHint}`))
                 .setFooter({ text: footerText });
 
             return safeReply(interaction, { embeds: [claimEmbed], flags: [require("discord.js").MessageFlags.Ephemeral] });
@@ -1963,7 +1966,7 @@ async function handleInteraction(interaction, dependencies) {
                 const noShieldsEmbed = new (require("discord.js").EmbedBuilder)()
                     .setColor(0xED4245)
                     .setTitle(L("❌ Keine Shields", "❌ No shields"))
-                    .setDescription(L("Du hast keine Shields mehr!\nHol dir neue mit `/claim`.", "You have no shields left!\nGet new ones with `/claim`."));
+                    .setDescription(L(`Du hast keine Shields mehr!\nHol dir neue mit \`/claim\`.\n\n${voteHint}`, `You have no shields left!\nGet new ones with \`/claim\`.\n\n${voteHint}`));
                 return safeReply(interaction, { embeds: [noShieldsEmbed], flags: [require("discord.js").MessageFlags.Ephemeral] });
             }
 
@@ -3206,14 +3209,13 @@ async function handleInteraction(interaction, dependencies) {
         if (interaction.commandName === "invite") {
             const { EmbedBuilder, MessageFlags } = require("discord.js");
             const inviteUrl = require("../utils/invite").inviteUrl(interaction.client?.user?.id || "1487187616674611321");
-            const topggUrl = "https://top.gg/bot/1487187616674611321";
             const inviteEmbed = new EmbedBuilder()
                 .setColor(0x667eea)
                 .setTitle(L("📨 Bonk einladen", "📨 Invite Bonk"))
                 .setDescription(L("Hol Bonk auf deinen Server – alle Funktionen sind kostenlos! 😈", "Add Bonk to your server – every feature is free! 😈"))
                 .addFields(
                     { name: L("🚀 Einladungslink", "🚀 Invite link"), value: L(`[Hier klicken, um den Bot einzuladen](${inviteUrl})`, `[Click here to invite the bot](${inviteUrl})`), inline: false },
-                    { name: L("⭐ Auf top.gg voten", "⭐ Vote on top.gg"), value: L(`[Voten & Bewertung schreiben](${topggUrl})`, `[Vote & leave a review](${topggUrl})`), inline: false },
+                    { name: L("⭐ Auf top.gg voten", "⭐ Vote on top.gg"), value: L(`[Jetzt voten](${VOTE_URL}) – dafür gibt es ${VOTE_SHIELDS} Shields`, `[Vote now](${VOTE_URL}) – you get ${VOTE_SHIELDS} shields for it`), inline: false },
                     { name: "🌐 Dashboard", value: L(`[Bonk-Dashboard öffnen](${dashboardBaseUrl()}/)`, `[Open the Bonk dashboard](${dashboardBaseUrl()}/)`), inline: false },
                     { name: L("💬 Support-Server", "💬 Support server"), value: L(`[Hilfe & Neuigkeiten](${PRICING.SUPPORT_INVITE})`, `[Help & updates](${PRICING.SUPPORT_INVITE})`), inline: false }
                 )

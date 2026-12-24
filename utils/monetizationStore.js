@@ -378,13 +378,17 @@ function recordPromoRedemption(code, input) {
     });
 }
 
+/** Traegt einen Vote ein. null, wenn er (externalId = Vote-ID von top.gg) schon eingetragen ist. */
 function recordVote(input) {
     return withStoreWriteLock(() => {
         const store = load();
+        const externalId = input.externalId ? String(input.externalId) : null;
+        if (externalId && store.votes.some(vote => vote.externalId === externalId)) return null;
         const row = {
             id: createId('vote'),
             userId: String(input.userId || '').trim(),
             type: String(input.type || 'upvote'),
+            externalId,
             rewardedShields: Number(input.rewardedShields || 0),
             source: input.source || 'top.gg',
             createdAt: new Date().toISOString(),

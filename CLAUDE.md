@@ -40,6 +40,6 @@ Prüfen vor dem Push: `node --check` auf geänderte Bot-Dateien; Dashboard `cd w
 
 ## Server
 
-- nginx-Snippet `/etc/nginx/snippets/fahrstuhl.conf` im txxle.de-vHost: `/bonk/` → Dashboard (127.0.0.1:3181, Pfad unverändert), `/bonk/api/health` → Bot. Die übrige Bot-API ist nicht öffentlich. `/fahrstuhl/*` leitet auf `/bonk/*` um.
+- nginx-Snippet `/etc/nginx/snippets/fahrstuhl.conf` im txxle.de-vHost: `/bonk/` → Dashboard (127.0.0.1:3181, Pfad unverändert), `/bonk/api/health` und `/bonk/topgg/webhook` (Votes, signiert mit `TOPGG_WEBHOOK_AUTH`) → Bot. Die übrige Bot-API ist nicht öffentlich. `/fahrstuhl/*` leitet auf `/bonk/*` um.
 - Discord-Login: Redirect-URI `https://txxle.de/bonk/callback.php` (Route `web/src/app/callback.php`).
 - MySQL ist die MariaDB des Hosts; die Firewall lässt 3306 nur aus 172.16.0.0/12 zu, deshalb hat das Docker-Netz `fahrstuhl` das feste Subnetz 172.30.80.0/24.

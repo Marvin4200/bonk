@@ -24,6 +24,7 @@ const { getUserStats, setUserStats } = require('../utils/config');
 const { sendServerLog } = require('../utils/serverLogger');
 const dashboardAudit = require('../utils/dashboardAudit');
 const monetizationStore = require('../utils/monetizationStore');
+const topggVotes = require('../utils/topggVotes');
 const { auditNginxSitesEnabled } = require('../utils/serverConfigAudit');
 const { getPool } = require('../utils/db');
 const ticketManager = require('../utils/ticketManager');
@@ -1077,7 +1078,11 @@ class BotAPIServer {
     }
 
     setupMiddleware() {
-        this.app.use(express.json({ limit: '6mb' }));
+        this.app.use(express.json({
+            limit: '6mb',
+            // Die Signatur von top.gg gilt fuer den rohen Body, nicht fuer das geparste JSON.
+            verify: (req, _res, buf) => { if (req.url.startsWith('/topgg/webhook')) req.rawBody = buf; },
+        }));
         
         // CORS für Dashboard
         const corsOrigin = process.env.CORS_ORIGIN || process.env.DASHBOARD_URL || 'http://localhost:3001';
@@ -1603,41 +1608,51 @@ class BotAPIServer {
         });
 
         // ============ TOP.GG VOTE WEBHOOK ============
+        // Von aussen erreichbar (nginx), deshalb zaehlt allein die Signatur von top.gg.
         this.app.post('/topgg/webhook', async (req, res) => {
-            const auth = req.headers['authorization'];
-            const expected = process.env.TOPGG_WEBHOOK_AUTH;
-            if (!expected || auth !== expected) {
+            const problem = topggVotes.signatureProblem({
+                rawBody: req.rawBody,
+                header: req.get('x-topgg-signature'),
+                secret: process.env.TOPGG_WEBHOOK_AUTH,
+            });
+            if (problem) {
+                // Hoechstens eine Zeile pro Minute, sonst koennte jeder das Log fluten.
+                if (Date.now() - (this.lastVoteRejectLogAt || 0) > 60000) {
+                    this.lastVoteRejectLogAt = Date.now();
+                    console.warn(`⚠️ top.gg-Webhook abgelehnt: ${problem}`);
+                }
                 return res.status(401).json({ error: 'Unauthorized' });
             }
+
+            const event = topggVotes.parseVoteEvent(req.body, this.client.user?.id);
+            if (event.kind !== 'vote') {
+                console.log(event.kind === 'test' ? '⭐ top.gg-Webhook: Test angekommen, Signatur stimmt' : `top.gg-Webhook ignoriert: ${event.reason}`);
+                return res.sendStatus(204);
+            }
+
+            let total;
             try {
-                const { user: userId, type } = req.body || {};
-                if (!userId || type !== 'upvote') return res.sendStatus(200);
-
-                const stats = getUserStats(userId);
-                setUserStats(userId, { shieldsOwned: stats.shieldsOwned + 2 });
-                monetizationStore.recordVote({ userId, type, rewardedShields: 2, source: 'top.gg' });
-                console.log(`[INFO] ⭐ Vote reward: +2 shields for user ${userId} (new total: ${stats.shieldsOwned + 2})`);
-
-                try {
-                    const discordUser = await this.client.users.fetch(userId);
-                    await discordUser.send({
-                        embeds: [{
-                            color: 0xFFD700,
-                            title: "⭐ Thanks for voting on top.gg!",
-                            description: "You received **+2 shields** as a reward! 🛡️\nUse `/shield` to activate 2-hour immunity from all trolls.",
-                            fields: [{ name: "New Shield Inventory", value: `📦 **${stats.shieldsOwned + 2} Shields**`, inline: true }],
-                            footer: { text: "You can vote every 12 hours for more shields!" },
-                            timestamp: new Date().toISOString()
-                        }]
-                    });
-                } catch (_) { /* DMs disabled - no problem */ }
-
-                res.sendStatus(200);
+                // Erst eintragen, dann belohnen: Schickt top.gg denselben Vote noch einmal, kommt null zurueck.
+                const row = monetizationStore.recordVote({
+                    userId: event.userId, externalId: event.voteId, rewardedShields: topggVotes.VOTE_SHIELDS, source: 'top.gg',
+                });
+                if (!row) return res.sendStatus(204);
+                total = (getUserStats(event.userId).shieldsOwned || 0) + topggVotes.VOTE_SHIELDS;
+                setUserStats(event.userId, { shieldsOwned: total });
+                console.log(`⭐ Vote-Belohnung: +${topggVotes.VOTE_SHIELDS} Shields fuer ${event.userId} (jetzt ${total})`);
             } catch (err) {
                 console.error('[ERROR] top.gg webhook error:', err.message);
-                res.sendStatus(500);
+                return res.sendStatus(500);
             }
+
+            // Vor der DM antworten: top.gg wartet nur 5 Sekunden und schickt den Vote sonst erneut.
+            res.sendStatus(204);
+            try {
+                const discordUser = await this.client.users.fetch(event.userId);
+                await discordUser.send(topggVotes.buildVoteThanks({ total, expiresAt: event.expiresAt }));
+            } catch (_) { /* DMs geschlossen: die Shields sind trotzdem da */ }
         });
+
         this.app.get('/user/:userId', async (req, res) => {
             try {
                 const { userId } = req.params;
@@ -7073,6 +7088,13 @@ class BotAPIServer {
         // ============ ERROR HANDLING ============
         this.app.use((req, res) => {
             res.status(404).json({ error: 'Endpoint not found' });
+        });
+        // Kaputtes JSON und Aehnliches: ohne Stacktrace antworten (der Webhook ist oeffentlich).
+        this.app.use((err, req, res, next) => {
+            if (res.headersSent) return next(err);
+            const status = err.status >= 400 && err.status < 500 ? err.status : 500;
+            if (status === 500) console.error('API-Fehler:', err);
+            res.status(status).json({ error: status === 500 ? 'Internal error' : 'Bad request' });
         });
     }
 
