@@ -28,7 +28,7 @@ export default async function Privacy() {
         <h3>Settings you choose</h3>
         <ul>
           <li>Custom troll message and embed colour</li>
-          <li>Notification settings – only if enabled with <code>/notifysettings</code></li>
+          <li>Notification settings – only if you enable them with <code>/notifysettings</code> or turn off the thank-you DM after voting</li>
         </ul>
         <p>Bonk does not store message contents.</p>
         <h3>Dashboard login</h3>
@@ -79,7 +79,7 @@ export default async function Privacy() {
       <h3>Selbst gesetzte Einstellungen</h3>
       <ul>
         <li>Eigene Troll-Nachricht und Embed-Farbe</li>
-        <li>Benachrichtigungs-Einstellungen – nur wenn per <code>/notifysettings</code> aktiviert</li>
+        <li>Benachrichtigungs-Einstellungen – nur wenn du sie per <code>/notifysettings</code> aktivierst oder die Dank-DM nach dem Voten abschaltest</li>
       </ul>
       <p>Nachrichteninhalte werden von Bonk nicht gespeichert.</p>
       <h3>Login im Dashboard</h3>

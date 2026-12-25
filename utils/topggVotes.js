@@ -6,6 +6,8 @@
  * Der liegt als TOPGG_WEBHOOK_AUTH in der .env.
  */
 const crypto = require("crypto");
+const { ActionRowBuilder, ButtonBuilder, ButtonStyle } = require("discord.js");
+const notificationManager = require("./notificationManager");
 
 const VOTE_URL = "https://top.gg/bot/1487187616674611321/vote";
 const VOTE_SHIELDS = 2;
@@ -44,6 +46,24 @@ function parseVoteEvent(body, botId) {
     return { kind: "vote", voteId, userId, expiresAt: Number.isFinite(expiresAt) ? expiresAt : null };
 }
 
+/** Knopf unter der Dankes-DM: schaltet nur diese DMs ab (oder wieder an), die Shields gibt es weiter. */
+function buildVoteDmButton(enabled) {
+    return new ActionRowBuilder().addComponents(
+        new ButtonBuilder()
+            .setCustomId(enabled ? "votedm:off" : "votedm:on")
+            .setLabel(enabled ? "Turn off vote DMs" : "Turn on vote DMs")
+            .setEmoji(enabled ? "🔕" : "🔔")
+            .setStyle(ButtonStyle.Secondary)
+    );
+}
+
+/** Klick auf den Knopf: Einstellung merken und den Knopf in derselben Nachricht umdrehen. */
+async function handleVoteDmButton(interaction) {
+    const enabled = interaction.customId === "votedm:on";
+    notificationManager.setVoteDm(interaction.user.id, enabled);
+    await interaction.update({ components: [buildVoteDmButton(enabled)] });
+}
+
 /** Dankes-DM. Zweisprachig, weil Bonk bei einem Vote die Discord-Sprache der Person nicht kennt. */
 function buildVoteThanks({ total, expiresAt }) {
     const at = expiresAt ? `<t:${Math.floor(expiresAt / 1000)}:R>` : null;
@@ -56,7 +76,8 @@ function buildVoteThanks({ total, expiresAt }) {
                 `🇬🇧 You get **${VOTE_SHIELDS} shields** and now have **${total}**. Use \`/shield\` to protect yourself from trolls.${at ? ` Vote again: ${at}` : ""}`,
             ].join("\n\n"),
         }],
+        components: [buildVoteDmButton(true)],
     };
 }
 
-module.exports = { VOTE_URL, VOTE_SHIELDS, signatureProblem, parseVoteEvent, buildVoteThanks };
+module.exports = { VOTE_URL, VOTE_SHIELDS, signatureProblem, parseVoteEvent, buildVoteThanks, handleVoteDmButton };

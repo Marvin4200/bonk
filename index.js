@@ -3035,6 +3035,12 @@ client.on("interactionCreate", async (interaction) => {
                 return;
             }
 
+            // Knopf unter der Dank-DM nach einem Vote. Kommt aus einer DM, also ohne interaction.guild.
+            if (interaction.isButton() && interaction.customId.startsWith("votedm:")) {
+                await require("./utils/topggVotes").handleVoteDmButton(interaction);
+                return;
+            }
+
             if (interaction.customId.startsWith('help_')) {
                 const { buildHelpEmbeds, buildHelpButtons, PAGES } = require("./utils/helpPages");
                 const lang = langOf(interaction);

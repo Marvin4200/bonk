@@ -12,7 +12,7 @@ const path = require('path');
 class NotificationManager {
     constructor() {
         this.settingsFile = path.join(__dirname, '../data/notifySettings.json');
-        this.userNotifySettings = new Map(); // userId -> { dmNotify: boolean }
+        this.userNotifySettings = new Map(); // userId -> { dmNotify: boolean, voteDm?: false }
         this.loadSettings();
     }
 
@@ -57,9 +57,20 @@ class NotificationManager {
             enabled = !current?.dmNotify;
         }
 
-        this.userNotifySettings.set(userId, { dmNotify: enabled });
+        this.userNotifySettings.set(userId, { ...this.userNotifySettings.get(userId), dmNotify: enabled });
         this.saveSettings();
         return enabled;
+    }
+
+    /** Dank-DM nach einem Vote: an, solange die Person sie nicht per Knopf in der DM abschaltet. */
+    wantsVoteDm(userId) {
+        return this.userNotifySettings.get(userId)?.voteDm !== false;
+    }
+
+    setVoteDm(userId, enabled) {
+        const { voteDm, ...rest } = this.getSettings(userId);
+        this.userNotifySettings.set(userId, enabled ? rest : { ...rest, voteDm: false });
+        this.saveSettings();
     }
 
     /**

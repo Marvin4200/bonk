@@ -1647,6 +1647,7 @@ class BotAPIServer {
 
             // Vor der DM antworten: top.gg wartet nur 5 Sekunden und schickt den Vote sonst erneut.
             res.sendStatus(204);
+            if (!require('../utils/notificationManager').wantsVoteDm(event.userId)) return;
             try {
                 const discordUser = await this.client.users.fetch(event.userId);
                 await discordUser.send(topggVotes.buildVoteThanks({ total, expiresAt: event.expiresAt }));
